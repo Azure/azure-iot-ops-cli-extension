@@ -2371,9 +2371,13 @@ def load_iotops_help():
             re-run the command to reach the desired state.
 
             By default, role assignments (Event Grid TopicSpaces Publisher and Subscriber) are created
-            for both the ADR namespace MI and the AIO extension MI against the EG namespace.
+            for both the ADR namespace MI and the dataflow authentication identity (AIO extension MI
+            or the specified user-assigned MI) against the EG namespace before creating the
+            EG dataflow endpoint and dataflows. Role propagation may still delay connectivity;
+            command completion does not verify the request graph's MQTT subscription.
             Use --skip-ra to skip role assignment creation, or --adr-role-ids / --ops-role-ids to
-            provide custom role Ids.
+            provide custom role Ids. When skipping role assignments, ensure the identities already
+            have the required access.
 
         examples:
         - name: Enable management actions for an instance using system managed identity.
