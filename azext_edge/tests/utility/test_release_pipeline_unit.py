@@ -1452,7 +1452,7 @@ def test_yaml_parallel_qualification_requires_all_gates_and_no_default_publicati
     assert stages["Integration"]["dependsOn"] == ["Resolve", "Build", "Security", "CommandLint", "IndexCompatibility"]
     assert "dependencies.Unit" not in stages["Integration"]["condition"]
     assert stages["Publish"]["dependsOn"] == [
-        "Resolve", "Build", "Unit", "Security", "CommandLint", "IndexCompatibility",
+        "Resolve", "Build", "Security", "CommandLint", "IndexCompatibility",
         {"${{ if not(parameters.skipIntegrationTests) }}": ["Integration"]},
     ]
     assert list(template["stages"][-3]) == ["${{ if not(parameters.skipIntegrationTests) }}"]
@@ -1468,7 +1468,9 @@ def test_yaml_parallel_qualification_requires_all_gates_and_no_default_publicati
     assert " release_pipeline.py access" in json.dumps(access).replace("tools/", "")
     assert "ReleaseStorageServiceConnection" not in json.dumps(template)
     assert "Upload wheel only" not in json.dumps(template)
-    assert "eq(dependencies.Unit.result, 'Succeeded')" in stages["Publish"]["condition"]
+    for name in ("Upload", "Publish"):
+        assert "Unit" not in stages[name]["dependsOn"]
+        assert "dependencies.Unit" not in stages[name]["condition"]
     job = stages["Publish"]["jobs"][0]
     assert job["templateContext"]["type"] == "releaseJob"
     assert job["templateContext"]["isProduction"] is True
