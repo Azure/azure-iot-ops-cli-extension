@@ -16,7 +16,7 @@ parameters:
     type: string
     default: dev
   - name: clusterRegion
-    displayName: Integration gate region
+    displayName: Integration test region
     type: string
     default: West US 2
     values:

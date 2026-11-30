@@ -57,7 +57,8 @@ Integration (164) and Health share these options, in this order:
 - `templates/integration-profile.yml` sets connection, subscription, resource group and custom-locations ID. They are not inputs.
 - Release automation sets 164's queue-time variable `ReleaseCandidateBuildId` (default `0`). Users don't set it.
 - Each release queues one 164 run with every default scenario on Stable and Preview. That run skips Lint and Unit; the release's Unit stage and PR CI cover them.
-- The release's Unit stage reports results but doesn't block Upload or Publish.
+- The release's Unit and Integration stages report results but don't block Upload or Publish.
+- In every pipeline, Unit starts after Lint and runs in parallel with Integration. The final Results or Qualify stage checks both.
 - In 164, Trust Bundle runs alongside the other scenarios.
 - `broker-diagnostics-removal` runs only from the GitHub `int_test.yml` workflow.
 
