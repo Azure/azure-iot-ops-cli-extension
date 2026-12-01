@@ -1181,7 +1181,8 @@ def assert_operation_order(target_scenario: UpgradeScenario, upgrade_result: Lis
         ),
         (
             UpgradeScenario("Train update: Explicit train override").set_user_kwargs(ops_train="custom-train")
-            .expecting_validation_error("Cross-train upgrades"),
+            .expecting_validation_error("no supported runtime profile mapping")
+            .set_auxiliary_kwargs(expected_progress_count=1),
             {},
         ),
         (
@@ -1303,28 +1304,31 @@ def assert_operation_order(target_scenario: UpgradeScenario, upgrade_result: Lis
             UpgradeScenario("Preview train blocked: From preview to stable with version change")
             .set_extension(ext_type=EXTENSION_TYPE_OPS, ext_vers="1.6.0-preview.4", ext_train="preview")
             .set_user_kwargs(ops_version="1.6.0", ops_train="stable")
-            .expecting_validation_error("Cross-train upgrades"),
+            .expecting_validation_error("GA clusters must remain GA"),
             {},
         ),
         (
             UpgradeScenario("Preview train blocked: From stable to preview with version change")
             .set_extension(ext_type=EXTENSION_TYPE_OPS, ext_vers="1.0.0", ext_train="stable")
             .set_user_kwargs(ops_version="1.1.0", ops_train="preview")
-            .expecting_validation_error("Cross-train upgrades"),
+            .expecting_validation_error("conflicts with")
+            .set_auxiliary_kwargs(expected_progress_count=1),
             {},
         ),
         (
             UpgradeScenario("Preview train blocked: Same version different train")
             .set_extension(ext_type=EXTENSION_TYPE_OPS, ext_vers="1.1.0", ext_train="stable")
             .set_user_kwargs(ops_version="1.1.0", ops_train="preview")
-            .expecting_validation_error("Cross-train upgrades"),
+            .expecting_validation_error("conflicts with")
+            .set_auxiliary_kwargs(expected_progress_count=1),
             {},
         ),
         (
             UpgradeScenario("Preview train blocked: Preview to different preview with same version")
             .set_extension(ext_type=EXTENSION_TYPE_OPS, ext_vers="1.6.0-preview.4", ext_train="preview")
             .set_user_kwargs(ops_version="1.6.0-preview.4", ops_train="canary")
-            .expecting_validation_error("Cross-train upgrades"),
+            .expecting_validation_error("no supported runtime profile mapping")
+            .set_auxiliary_kwargs(expected_progress_count=1),
             {},
         ),
         (
@@ -1347,7 +1351,7 @@ def assert_operation_order(target_scenario: UpgradeScenario, upgrade_result: Lis
             UpgradeScenario("Preview conversion blocked with force")
             .set_extension(ext_type=EXTENSION_TYPE_OPS, ext_vers="1.6.0-preview.4", ext_train="preview")
             .set_user_kwargs(ops_version="1.6.0", ops_train="stable", force=True)
-            .expecting_validation_error("Cross-train upgrades"),
+            .expecting_validation_error("GA clusters must remain GA"),
             {},
         ),
         # ========== Configuration updates ==========
@@ -2271,7 +2275,10 @@ def test_ops_upgrade(
             assert not [call for call in mocked_responses.calls if call.request.method in {"PUT", "PATCH", "DELETE"}]
         assert_displays(
             spy_upgrade_displays, no_progress, error_context=err,
-            progress_count=0 if target_scenario.cluster_connected_status != "Connected" else None,
+            progress_count=(
+                0 if target_scenario.cluster_connected_status != "Connected"
+                else target_scenario.aux_kwargs.get("expected_progress_count")
+            ),
         )
         return
 
@@ -3125,13 +3132,14 @@ def test_upgrade_ownership_failure_prevents_all_writes(
 
 @pytest.mark.parametrize("force", [False, True])
 @pytest.mark.parametrize("auto_upgrade", [False, True, None, "false"])
-@pytest.mark.parametrize("operation", ["upgrade", "repair", "config", "noop"])
+@pytest.mark.parametrize("operation", ["upgrade", "repair", "train", "same-train", "config", "noop"])
 def test_ops_version_pinning_requires_manual_ownership(force, auto_upgrade, operation):
     ext = build_ext_upgrade_state(
         ext_type=EXTENSION_TYPE_OPS,
         current_version="1.6.0-preview.9", current_train="preview",
         built_in_version="1.6.0-preview.10" if operation == "upgrade" else "1.6.0-preview.9",
         built_in_train="preview", force=force,
+        train_override="integration" if operation == "train" else "PREVIEW" if operation == "same-train" else None,
         provisioning_state=PROVISIONING_STATE_FAILED if operation == "repair" else PROVISIONING_STATE_SUCCESS,
         desired_config={"setting": "value"} if operation == "config" else None,
     )
@@ -3140,7 +3148,7 @@ def test_ops_version_pinning_requires_manual_ownership(force, auto_upgrade, oper
         properties.pop("autoUpgradeMinorVersion")
     else:
         properties["autoUpgradeMinorVersion"] = auto_upgrade
-    if operation in {"upgrade", "repair"} and auto_upgrade is not False:
+    if operation in {"upgrade", "repair", "train"} and auto_upgrade is not False:
         for validate in (ext.validate_upgrade, ext.get_patch):
             with pytest.raises(ValidationError, match="autoUpgradeMinorVersion is explicitly false") as caught:
                 validate()
@@ -3157,6 +3165,8 @@ def test_ops_version_pinning_requires_manual_ownership(force, auto_upgrade, oper
             assert patch_properties["version"] == ext.desired_version[0]
         else:
             assert "version" not in patch_properties
+        if operation in {"train", "same-train"}:
+            assert patch_properties["releaseTrain"] == ext.override.train
         assert "autoUpgradeMinorVersion" not in patch_properties
 
 
@@ -3339,9 +3349,9 @@ def test_reconcile_cannot_bypass_release_train_guard(built_in_train, train_overr
         force=force,
     )
 
-    with pytest.raises(ValidationError, match="Cross-train upgrades"):
+    with pytest.raises(ValidationError, match="conflicts with"):
         ext.validate_upgrade()
-    with pytest.raises(ValidationError, match="Cross-train upgrades"):
+    with pytest.raises(ValidationError, match="conflicts with"):
         ext.get_patch()
 
 
@@ -3374,20 +3384,16 @@ def test_ga_catalog_target_upgrade_behavior(explicit_target, force):
             assert properties["releaseTrain"] == target.train
         else:
             assert "releaseTrain" not in properties
-    elif force:
+    else:
         ext.validate_upgrade()
         properties = ext.get_patch()["properties"]
         assert properties["version"] == target.version
         assert properties["releaseTrain"] == target.train
-    else:
-        for validate in (ext.validate_upgrade, ext.get_patch):
-            with pytest.raises(ValidationError, match="Cross-train upgrades"):
-                validate()
 
 
 @pytest.mark.parametrize("current_version,current_train", [("1.4.112", "stable"), ("1.5.40", "integration")])
 @pytest.mark.parametrize("force", [False, True])
-def test_explicit_unbundled_ga_integration_force_upgrade(current_version, current_train, force):
+def test_explicit_unbundled_ga_integration_upgrade(current_version, current_train, force):
     from azext_edge.edge.providers.orchestration.runtime_catalog import get_runtime_catalog
     from azext_edge.edge.providers.orchestration.runtime_profiles import RuntimeChannel
 
@@ -3405,15 +3411,10 @@ def test_explicit_unbundled_ga_integration_force_upgrade(current_version, curren
         qualification_identities=catalog.qualification_identities,
     )
 
-    if force:
-        ext.validate_upgrade()
-        properties = ext.get_patch()["properties"]
-        assert properties["version"] == "1.5.40"
-        assert properties["releaseTrain"] == "integration"
-    else:
-        for validate in (ext.validate_upgrade, ext.get_patch):
-            with pytest.raises(ValidationError):
-                validate()
+    ext.validate_upgrade()
+    properties = ext.get_patch()["properties"]
+    assert properties["version"] == "1.5.40"
+    assert properties["releaseTrain"] == "integration"
 
 
 @pytest.mark.parametrize(
@@ -3421,8 +3422,8 @@ def test_explicit_unbundled_ga_integration_force_upgrade(current_version, curren
     [
         ("1.4.112", "stable", True, "1.5.40", "integration", None),
         ("1.5.40", "integration", True, "1.5.40", "integration", None),
-        ("1.4.112", "stable", False, "1.5.40", "integration", "Cross-train upgrades"),
-        ("1.5.40", "integration", False, "1.5.40", "integration", "supported runtime profile mapping"),
+        ("1.4.112", "stable", False, "1.5.40", "integration", None),
+        ("1.5.40", "integration", False, "1.5.40", "integration", None),
         ("1.5.40", "integration", True, None, "integration", None),
         ("1.5.40", "integration", True, "1.5.40", None, None),
         ("1.4.112", "stable", True, "1.5.40", None, None),
@@ -3435,19 +3436,37 @@ def test_explicit_unbundled_ga_integration_force_upgrade(current_version, curren
         ("1.6.0-preview.50", "integration", False, None, None, None),
         ("1.6.0-preview.50", "integration", True, None, None, None),
         ("preview", "integration", True, "1.5.40", "integration", "GA clusters must remain GA"),
-        ("1.4.112", "stable", True, "1.6.0-preview.999", "integration", "Cross-train upgrades"),
+        ("1.4.112", "stable", True, "1.6.0-preview.999", "integration", "GA clusters must remain GA"),
         ("1.5.40", "integration", True, "1.6.0-preview.50", None, "GA clusters must remain GA"),
         ("1.6.0-preview.50", "integration", True, "1.5.40", None, "GA clusters must remain GA"),
-        ("preview", "integration", False, "1.6.0-preview.50", "integration", "supported runtime profile mapping"),
+        ("preview", "integration", False, "1.6.0-preview.50", "integration", None),
         ("preview", "integration", True, "1.8.0-preview.50", "integration", "more than one minor version"),
         ("preview", "integration", True, "2.0.0-preview.50", "integration", "across major versions"),
         ("1.6.0-preview.50", "integration", True, "preview", "integration", "downgrade"),
         ("preview", "integration", True, "1.6.1-preview.50", "integration", "conflicts with"),
         ("preview", "integration", True, "1.6.0-alpha.50", "integration", "conflicts with"),
         ("1.5.40", "integration", True, "1.5.40", "stable", None),
+        ("1.3.100", "stable", True, "1.6.999-main.20261114.12", "dev", None),
+        ("1.4.41", "stable", True, "1.6.999-main.20261114.12", "Dev", None),
+        ("1.5.40", "integration", True, "1.6.999-main.20261114.12", "dev", None),
+        ("1.6.999-main.20261113.1", "dev", True, "1.6.999-main.20261114.12", "dev", None),
+        ("1.6.999-main.20261114.12", "dev", True, "1.6.999-main.20261114.12", "dev", None),
+        ("1.6.999-main.20261113.1", "dev", True, "1.6.999-main.20261114.12", None, None),
+        ("1.6.999-main.20261114.12", "dev", False, None, None, None),
+        ("1.4.41", "stable", False, "1.6.999-main.20261114.12", "dev", None),
+        ("1.5.33", "stable", True, None, "dev", None),
+        ("1.5.33", "stable", False, None, "dev", None),
+        ("1.6.999-main.20261113.1", "dev", False, "1.6.999-main.20261114.12", "dev", None),
+        ("preview", "preview", True, "1.6.999-main.20261114.12", "dev", "GA clusters must remain GA"),
+        ("preview", "preview", False, "1.6.999-main.20261114.12", "dev", "GA clusters must remain GA"),
+        ("1.6.999-main.20261114.12", "dev", True, "1.7.0-preview.1", "preview", "GA clusters must remain GA"),
+        ("1.6.999-main.20261114.12", "dev", False, "1.7.0-preview.1", "preview", "GA clusters must remain GA"),
+        ("1.6.0-preview.49", "preview", False, "1.6.0-preview.50", "integration", None),
+        ("1.6.0-preview.49", "integration", False, "1.6.0-preview.50", "preview", None),
+        ("1.4.41", "stable", True, "invalid", "dev", "Unable to validate AIO runtime version"),
     ],
 )
-def test_unbundled_integration_force_command_preserves_boundaries(
+def test_internal_train_command_preserves_channel_boundaries(
     mocked_cmd, mocked_responses, mocked_sleep, unbundled_upgrade_catalog,
     current_version, current_train, force, ops_version, ops_train, error,
 ):
@@ -3494,6 +3513,69 @@ def test_unbundled_integration_force_command_preserves_boundaries(
                 assert "releaseTrain" not in patches[0]
             else:
                 assert patches[0]["releaseTrain"] == ops_train
+
+
+@pytest.mark.parametrize("target_train", ["integration", "dev"])
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("current_version", ["1.5.33", "1.5.40"])
+@pytest.mark.parametrize("auto_upgrade", [False, True, None])
+def test_internal_train_only_change_requires_manual_ownership(
+    mocked_cmd, mocked_responses, mocked_sleep, unbundled_upgrade_catalog,
+    target_train, force, current_version, auto_upgrade,
+):
+    from azext_edge.edge.commands_edge import upgrade_instance
+    from azext_edge.edge.providers.orchestration.runtime_profiles import RuntimeChannel
+
+    profile = unbundled_upgrade_catalog.get(RuntimeChannel.STABLE)
+    scenario = UpgradeScenario().set_extension(
+        EXTENSION_TYPE_OPS, ext_vers=current_version, ext_train="stable",
+    )
+    properties = scenario.extensions[EXTENSION_TYPE_OPS]["properties"]
+    if auto_upgrade is None:
+        properties.pop("autoUpgradeMinorVersion")
+    else:
+        properties["autoUpgradeMinorVersion"] = auto_upgrade
+    scenario.set_instance_mock(mocked_responses, "instance", "rg", iotops_api_version=profile.iotops_api_version)
+
+    kwargs = {"ops_train": target_train, "force": force, "confirm_yes": True, "no_progress": True}
+    if auto_upgrade is not False:
+        with pytest.raises(ValidationError, match="autoUpgradeMinorVersion is explicitly false"):
+            upgrade_instance(mocked_cmd, "rg", "instance", **kwargs)
+        assert not [call for call in mocked_responses.calls if call.request.method in {"PUT", "PATCH", "DELETE"}]
+        return
+
+    upgrade_instance(mocked_cmd, "rg", "instance", **kwargs)
+    writes = [call.request for call in mocked_responses.calls if call.request.method in {"PUT", "PATCH", "DELETE"}]
+    assert len(writes) == 1
+    assert writes[0].method == "PATCH"
+    assert f"/extensions/{scenario.extensions[EXTENSION_TYPE_OPS]['name']}?" in writes[0].url
+    assert json.loads(writes[0].body)["properties"] == {"releaseTrain": target_train}
+
+
+@pytest.mark.parametrize("target_train", ["integration", "dev"])
+@pytest.mark.parametrize("force", [False, True])
+def test_internal_train_override_uses_bundled_version(
+    mocked_cmd, mocked_responses, mocked_sleep, unbundled_upgrade_catalog, target_train, force,
+):
+    from azext_edge.edge.commands_edge import upgrade_instance
+    from azext_edge.edge.providers.orchestration.runtime_profiles import RuntimeChannel
+
+    profile = unbundled_upgrade_catalog.get(RuntimeChannel.STABLE)
+    scenario = UpgradeScenario().set_extension(
+        EXTENSION_TYPE_OPS, ext_vers="1.4.112", ext_train="stable",
+    )
+    scenario.set_instance_mock(mocked_responses, "instance", "rg", iotops_api_version=profile.iotops_api_version)
+
+    upgrade_instance(
+        mocked_cmd, "rg", "instance", ops_train=target_train, force=force, confirm_yes=True, no_progress=True,
+    )
+
+    ops_name = scenario.extensions[EXTENSION_TYPE_OPS]["name"]
+    patches = [
+        json.loads(call.request.body)["properties"] for call in mocked_responses.calls
+        if call.request.method == "PATCH" and f"/extensions/{ops_name}?" in call.request.url
+    ]
+    assert patches == [{"version": profile.identity.version, "releaseTrain": target_train}]
 
 
 @pytest.mark.parametrize("current_version", ["1.5.40", "1.6.0-preview.50"])
@@ -3546,8 +3628,12 @@ def test_unbundled_installed_runtime_force_and_repair_contract(
     assert json.loads(writes[0].body)["properties"] == expected
 
 
-@pytest.mark.parametrize("current_version", ["1.5.40", "1.6.0-preview.50"])
-@pytest.mark.parametrize("ops_train", [None, "integration"])
+@pytest.mark.parametrize("current_version,current_train", [
+    ("1.5.40", "integration"),
+    ("1.6.0-preview.50", "integration"),
+    ("1.6.999-main.20261114.12", "dev"),
+])
+@pytest.mark.parametrize("explicit_train", [False, True])
 @pytest.mark.parametrize(
     "auto_upgrade,connectivity,instance_state,error",
     [
@@ -3557,16 +3643,16 @@ def test_unbundled_installed_runtime_force_and_repair_contract(
         (False, "Connected", "Deleting", "instance provisioning state"),
     ],
 )
-def test_unbundled_integration_force_preserves_readiness_and_ownership(
+def test_internal_train_force_preserves_readiness_and_ownership(
     mocked_cmd, mocked_responses, unbundled_upgrade_catalog,
-    auto_upgrade, connectivity, instance_state, error, current_version, ops_train,
+    auto_upgrade, connectivity, instance_state, error, current_version, current_train, explicit_train,
 ):
     from azext_edge.edge.commands_edge import upgrade_instance
     from azext_edge.edge.providers.orchestration.runtime_catalog import get_runtime_catalog
     from azext_edge.edge.providers.orchestration.runtime_profiles import RuntimeChannel
 
     scenario = UpgradeScenario().set_extension(
-        EXTENSION_TYPE_OPS, ext_vers=current_version, ext_train="integration",
+        EXTENSION_TYPE_OPS, ext_vers=current_version, ext_train=current_train,
     )
     properties = scenario.extensions[EXTENSION_TYPE_OPS]["properties"]
     if auto_upgrade is None:
@@ -3582,7 +3668,8 @@ def test_unbundled_integration_force_preserves_readiness_and_ownership(
 
     with pytest.raises(ValidationError, match=error):
         upgrade_instance(
-            mocked_cmd, "rg", "instance", force=True, ops_version=current_version, ops_train=ops_train,
+            mocked_cmd, "rg", "instance", force=True, ops_version=current_version,
+            ops_train=current_train if explicit_train else None,
             confirm_yes=True, no_progress=True,
         )
     assert not [call for call in mocked_responses.calls if call.request.method in {"PUT", "PATCH", "DELETE"}]
@@ -3672,6 +3759,194 @@ def test_is_cli_behind_cluster(built_in_version, current_version, version_overri
 def test_stale_cli_check_is_best_effort_on_a_malformed_version(bad_version):
     ext = build_ext_upgrade_state(current_version=bad_version)
     assert ext.is_cli_behind_cluster() is False
+
+
+@pytest.mark.parametrize(
+    "pinned,clear,ops_config,upgrade,expect_warning,expected_config",
+    [
+        (True, False, None, False, True, None),
+        (True, False, None, True, True, None),
+        (True, True, None, False, False, {"connectors.image.tag": None}),
+        (True, True, ["custom.setting=new"], True, False,
+         {"custom.setting": "new", "connectors.image.tag": None}),
+        (False, True, None, False, False, None),
+        (True, False, ["connectors.image.tag"], False, False, {"connectors.image.tag": None}),
+    ],
+)
+def test_connector_image_tag_override(
+    mocked_cmd, mocked_responses, mocked_logger, mocked_sleep, mocked_upgrade_manager,
+    pinned, clear, ops_config, upgrade, expect_warning, expected_config,
+):
+    from azext_edge.edge.commands_edge import upgrade_instance
+
+    configuration = {"custom.setting": "keep"}
+    if pinned:
+        configuration["connectors.image.tag"] = "1.4.8"
+    scenario = UpgradeScenario().set_extension(
+        EXTENSION_TYPE_OPS, config_settings=configuration,
+    )
+    kwargs = {"clear_connector_tag": clear, "ops_config": ops_config}
+    if upgrade:
+        scenario.set_extension(EXTENSION_TYPE_OPS, ext_vers="1.4.8", config_settings=configuration)
+    scenario.set_instance_mock(mocked_responses, instance_name="instance", resource_group_name="rg")
+
+    upgrade_instance(mocked_cmd, "rg", "instance", no_progress=True, confirm_yes=True, **kwargs)
+
+    warnings = [call.args[0] for call in mocked_logger.warning.call_args_list]
+    pin_warnings = [message for message in warnings if "pins the OPC UA connector" in message]
+    assert bool(pin_warnings) is expect_warning
+    if expect_warning:
+        assert "--clear-connector-tag" in pin_warnings[0]
+    patches = [
+        json.loads(call.request.body)["properties"] for call in mocked_responses.calls
+        if call.request.method == "PATCH" and f"/extensions/{EXTENSION_MONIKER_OPS}?" in call.request.url
+    ]
+    if expected_config is not None or upgrade:
+        assert len(patches) == 1
+        assert patches[0].get("configurationSettings") == expected_config
+        if upgrade:
+            assert patches[0]["version"] == scenario.init_version_map[EXTENSION_MONIKER_OPS]["version"]
+    else:
+        assert not patches
+    assert scenario.extensions[EXTENSION_TYPE_OPS]["properties"]["configurationSettings"] == configuration
+
+
+def test_clear_connector_tag_rejects_repinning(
+    mocked_cmd, mocked_responses, mocked_upgrade_manager,
+):
+    from azext_edge.edge.commands_edge import upgrade_instance
+
+    scenario = UpgradeScenario()
+    scenario.set_instance_mock(mocked_responses, instance_name="instance", resource_group_name="rg")
+    with pytest.raises(ValidationError, match="cannot be combined"):
+        upgrade_instance(
+            mocked_cmd, "rg", "instance", no_progress=True, confirm_yes=True,
+            clear_connector_tag=True, ops_config=["connectors.image.tag=1.4.8"],
+        )
+    assert not [call for call in mocked_responses.calls if call.request.method in {"PUT", "PATCH", "DELETE"}]
+
+
+@pytest.mark.parametrize("option", ["--clear-connector-tag", "--cct"])
+def test_connector_tag_clear_option_parsing(option, tmp_path, mocker):
+    from azure.cli.core import AzCli
+    from azure.cli.core.commands.parameters import resource_group_name_type
+    from azure.cli.core.parser import AzCliCommandParser
+    from knack.arguments import ignore_type
+    from knack.cli import CLI
+    from azext_edge import OpsExtensionCommandsLoader
+
+    cli = AzCli.__new__(AzCli)
+    CLI.__init__(cli, cli_name="az", config_dir=str(tmp_path))
+    cli.cloud = Mock(profile="latest")
+    cli.local_context = Mock(is_on=False)
+    cli.data["completer_active"] = False
+    cli.invocation = Mock(data={"command_string": "iot ops upgrade"})
+    loader = OpsExtensionCommandsLoader(cli)
+    cli.invocation.commands_loader = loader
+    mocker.patch("azext_edge.edge.util.version_check.check_latest")
+    loader.load_command_table([])
+    loader.command_name = "iot ops upgrade"
+    loader.command_table["iot ops upgrade"].load_arguments()
+    loader.load_arguments("iot ops upgrade")
+    loader._update_command_definitions()
+    loader.command_table["iot ops upgrade"].update_argument("cmd", ignore_type)
+    loader.command_table["iot ops upgrade"].update_argument("resource_group_name", resource_group_name_type)
+    help_handler = Mock()
+    help_handler.get_examples.return_value = []
+    parser = AzCliCommandParser(cli_ctx=cli, cli_help=help_handler, prog="az")
+    parser.load_command_table(loader)
+
+    arguments = parser.parse_args(["iot", "ops", "upgrade", "-n", "instance", "-g", "rg", option])
+
+    assert arguments.clear_connector_tag is True
+
+
+@pytest.mark.parametrize("option", ["--clear-connector-tag", "--cct"])
+def test_upgrade_integration_assertions_handle_connector_tag_clear(option, mocker):
+    from .test_upgrade_int import assert_extensions
+
+    original = {
+        "ops": {
+            "properties": {
+                "extensionType": EXTENSION_TYPE_OPS,
+                "configurationSettings": {"connectors.image.tag": "1.4.8", "custom.setting": "keep"},
+                "version": "1.5.0",
+                "releaseTrain": "stable",
+            },
+        },
+    }
+    after = deepcopy(original["ops"])
+    del after["properties"]["configurationSettings"]["connectors.image.tag"]
+    mocker.patch(
+        "azext_edge.tests.edge.orchestration.test_upgrade_int.get_extensions", return_value=[after],
+    )
+
+    assert_extensions("cluster-id", original, option)
+
+    assert original["ops"]["properties"]["configurationSettings"]["connectors.image.tag"] == "1.4.8"
+
+
+@pytest.mark.parametrize("original_tag", [None, "1.4.8"])
+@pytest.mark.parametrize("clear_fails", [False, True])
+def test_upgrade_integration_restores_original_connector_tag(original_tag, clear_fails, mocker):
+    from . import test_upgrade_int as upgrade_it
+
+    original_config = {"custom.setting": "keep"}
+    if original_tag is not None:
+        original_config["connectors.image.tag"] = original_tag
+    extension = {
+        "properties": {
+            "extensionType": EXTENSION_TYPE_OPS,
+            "configurationSettings": deepcopy(original_config),
+            "version": "1.5.0",
+            "releaseTrain": "stable",
+        },
+    }
+    configuration = extension["properties"]["configurationSettings"]
+    profile = Mock()
+    profile.require_opcua_connector_version.return_value = "1.5.22"
+    runtime = Mock(identity=profile.identity)
+    clear_attempts = []
+
+    def run_command(command):
+        if "--tree" in command:
+            return "cluster\n"
+        if command.startswith("az resource show"):
+            return {"id": "cluster-id"}
+        arguments = upgrade_it.process_additional_args(command)
+        if arguments.get("cct"):
+            clear_attempts.append(deepcopy(configuration))
+            if clear_fails:
+                raise RuntimeError("clear failed")
+            configuration.pop("connectors.image.tag", None)
+        if arguments.get("ops_config"):
+            for key, value in parse_kvp_nargs(arguments["ops_config"].split()).items():
+                if value is None:
+                    configuration.pop(key, None)
+                else:
+                    configuration[key] = value
+        return None
+
+    mocker.patch.dict(upgrade_it.os.environ, {"azext_edge_runtime_channel": ""})
+    mocker.patch.object(upgrade_it.random, "sample", return_value=[])
+    mocker.patch.object(upgrade_it, "configured_baseline", return_value=None)
+    mocker.patch.object(upgrade_it, "run", side_effect=run_command)
+    mocker.patch.object(
+        upgrade_it, "get_extensions", side_effect=lambda *args, **kwargs: [deepcopy(extension)],
+    )
+    mocker.patch.object(upgrade_it, "read_runtime", return_value=(runtime, None, [deepcopy(extension)]))
+    mocker.patch.object(upgrade_it, "get_default_cli")
+    mocker.patch.object(upgrade_it, "get_runtime_catalog").return_value.for_upgrade.return_value = profile
+    settings = {"resourceGroup": "rg", "instanceName": "instance", "additionalUpgradeArgs": ""}
+
+    if clear_fails:
+        with pytest.raises(RuntimeError, match="clear failed"):
+            upgrade_it.test_upgrade(settings)
+    else:
+        upgrade_it.test_upgrade(settings)
+
+    assert clear_attempts == [{"custom.setting": "keep", "connectors.image.tag": "1.5.22"}]
+    assert configuration == original_config
 
 
 def test_stale_cli_warning_precedes_no_op_return(

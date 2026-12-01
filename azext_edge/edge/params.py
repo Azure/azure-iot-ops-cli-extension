@@ -1556,11 +1556,20 @@ def load_iotops_arguments(self, _):
 
     with self.argument_context("iot ops upgrade") as context:
         context.argument(
+            "clear_connector_tag",
+            options_list=["--clear-connector-tag", "--cct"],
+            arg_type=get_three_state_flag(),
+            help="Remove the connectors.image.tag extension config override so the OPC UA connector "
+            "uses the image version selected by the AIO release. Preserves unrelated settings.",
+            arg_group="Extension Config",
+        )
+        context.argument(
             "force",
             options_list=["--force"],
             arg_type=get_three_state_flag(),
             help="Bypass version compatibility checks for stable-to-stable upgrades. "
-            "Does not bypass preview, cross-train or upgrade ownership restrictions.",
+            "Internal integration/dev trains may be used within the same runtime channel. "
+            "Does not bypass GA/preview boundaries, preview version checks or upgrade ownership restrictions.",
             arg_group="Extension Config",
             deprecate_info=context.deprecate(hide=True),
         )

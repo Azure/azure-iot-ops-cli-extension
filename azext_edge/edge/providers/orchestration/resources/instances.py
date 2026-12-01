@@ -494,7 +494,7 @@ class Instances(Queryable):
 
     def get_runtime_context(
         self, instance: dict, qualification_identities: Iterable[RuntimeIdentity] = (),
-        *, allow_unbundled_integration: bool = False,
+        *, allow_unbundled_integration: bool = False, allow_unbundled_dev: bool = False,
     ) -> RuntimeContext:
         """Read the associated runtime using the cluster's subscription, without mutations.
 
@@ -505,6 +505,7 @@ class Instances(Queryable):
         return resolve_runtime(
             instance, custom_location, cluster_record, extensions, qualification_identities,
             allow_unbundled_integration=allow_unbundled_integration,
+            allow_unbundled_dev=allow_unbundled_dev,
         )
 
     def get_installed_extension(self, instance: dict) -> dict:

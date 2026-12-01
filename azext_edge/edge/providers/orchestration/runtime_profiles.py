@@ -49,6 +49,13 @@ class RuntimeIdentity:
         if not isinstance(self.train, str) or not self.train:
             raise ValidationError("Unable to determine AIO release train.")
         object.__setattr__(self, "train", self.train.lower())
+        # Internal main builds use GA upgrade inputs, not Public Preview capabilities.
+        if (
+            self.train == "dev" and self.channel == RuntimeChannel.STABLE
+            and self.cloud_name == CLOUD_AZURE_PUBLIC
+        ):
+            parse_runtime_version(self.version)
+            return
         artifact_channel = self.channel
         if self.cloud_name == CLOUD_AZURE_US_GOVERNMENT and self.channel == RuntimeChannel.STABLE:
             if self.train == "preview":
@@ -74,6 +81,8 @@ class RuntimeProfile:
     opcua_connector_version: Optional[str] = None
     iotops_api_version: str = DEFAULT_IOTOPS_MGMT_API_VERSION.value
     cloud_name: str = CLOUD_AZURE_PUBLIC
+    versions_variable: str = "VERSIONS"
+    trains_variable: str = "TRAINS"
     identity: RuntimeIdentity = field(init=False)
     _instance_blueprint: TemplateBlueprint = field(init=False, repr=False, compare=False)
 
@@ -83,10 +92,12 @@ class RuntimeProfile:
             raise ValidationError("Runtime profiles require a release, source ref and resolved source commit.")
         blueprint = instance_blueprint.copy()
         variables = blueprint.content.get("variables", {})
+        versions = variables.get(self.versions_variable, {})
+        trains = variables.get(self.trains_variable, {})
         identity = RuntimeIdentity(
             channel=self.channel,
-            version=variables.get("VERSIONS", {}).get(EXTENSION_MONIKER_OPS),
-            train=variables.get("TRAINS", {}).get(EXTENSION_MONIKER_OPS),
+            version=versions.get(EXTENSION_MONIKER_OPS),
+            train=trains.get(EXTENSION_MONIKER_OPS),
             cloud_name=self.cloud_name,
         )
         object.__setattr__(self, "identity", identity)
@@ -168,13 +179,14 @@ class RuntimeProfileCatalog:
 
 def resolve_runtime_identity(
     version: str, train: str, qualification_identities: Iterable[RuntimeIdentity] = (),
-    *, allow_unbundled_integration: bool = False,
+    *, allow_unbundled_integration: bool = False, allow_unbundled_dev: bool = False,
 ) -> RuntimeIdentity:
     """Resolve public trains directly; integration requires an exact internal qualification mapping.
 
     A version suffix alone is not proof that a runtime is an approved Public Preview.
     Historical integration baselines can be supplied independently of the target catalog.
     Upgrade callers may opt into channel classification for unbundled integration builds.
+    Dev builds use GA upgrade inputs only when the caller explicitly opts in.
     """
     if not isinstance(train, str) or not train:
         raise ValidationError("Unable to determine AIO release train.")
@@ -189,6 +201,8 @@ def resolve_runtime_identity(
         return cloud_matches.pop()
     if normalized_train in (RuntimeChannel.STABLE.value, RuntimeChannel.PREVIEW.value):
         return RuntimeIdentity(RuntimeChannel(normalized_train), version, normalized_train)
+    if normalized_train == "dev" and allow_unbundled_dev:
+        return RuntimeIdentity(RuntimeChannel.STABLE, version, normalized_train)
     if normalized_train == "integration":
         matches = {
             identity for identity in qualification_identities
@@ -220,7 +234,7 @@ def validate_upgrade_boundary(installed: RuntimeIdentity, target: RuntimeIdentit
         raise ValidationError(
             f"Cannot upgrade AIO across cloud runtime identities: {installed.cloud_name} to {target.cloud_name}."
         )
-    if installed.channel != target.channel or installed.train != target.train:
+    if installed.channel != target.channel:
         raise ValidationError(
             f"Cannot upgrade AIO from {installed.channel.value}/{installed.train} "
             f"to {target.channel.value}/{target.train}. "
