@@ -1921,6 +1921,13 @@ def load_iotops_help():
                       After the foundation layer has been installed the `az iot ops create` command should
                       be used to deploy an instance.
 
+                      Cluster readiness checks are opt-in via --check-cluster. Omit the option or use
+                      --check-cluster false to skip Arc configuration, Kubernetes version, and node
+                      architecture, allocatable CPU, and allocatable memory readiness checks.
+                      Skipping these checks can leave an unsuitable cluster undetected. Other pre-flight
+                      checks, including resource provider registration and cluster health validation,
+                      remain enabled by default. This option does not bypass runtime webhook admission.
+
                       Note: --*-config options allow override of default config settings.
 
                       The default config settings for secret store are:
@@ -1947,6 +1954,9 @@ def load_iotops_help():
         - name: Check if the cluster meets necessary prerequisite configuration before continuing with init. A valid kubeconfig is required with this option.
           text: >
              az iot ops init --cluster mycluster -g myresourcegroup --check-cluster
+        - name: Explicitly skip optional cluster readiness checks without disabling other pre-flight checks.
+          text: >
+             az iot ops init --cluster mycluster -g myresourcegroup --check-cluster false
     """
 
     helps[
