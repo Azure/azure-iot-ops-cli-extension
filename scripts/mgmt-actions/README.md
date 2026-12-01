@@ -68,7 +68,7 @@ Copy-Item .env.example.ps1 .env.ps1
 4. Creates a **device** with an inbound endpoint (protocol-specific)
 5. Creates an **asset** with a management group and action
 6. **Enables management actions** on the IoT Operations instance, which provisions:
-   - **Event Grid namespace**: topic space and permission bindings (pub/sub)
+   - **Event Grid namespace**: topic space; no registered-client permission bindings by default
    - **Device Registry namespace**: managed identity and management endpoint entry
    - **IoT Operations instance**: EG dataflow endpoint, dataflow graph, and response dataflow
    - **Role assignments** (unless `--skip-ra`): ADR namespace roles and dataflow identity roles
@@ -88,6 +88,25 @@ az iot ops mgmt-actions disable ...   # Teardown
 ### Re-running the Script
 
 The script is idempotent — re-running it produces the same result.
+
+### Event Grid access and existing installations
+
+ADR and Dataflows use managed identities with Event Grid RBAC. Registered MQTT clients receive no access by default.
+
+To repair an installation enabled by an older CLI, upgrade the extension and re-run enable with the existing instance and Event Grid namespace:
+
+```bash
+az iot ops mgmt-actions enable \
+    --instance <instance-name> \
+    --resource-group <resource-group> \
+    --eg-resource-id <event-grid-namespace-resource-id>
+```
+
+This removes the instance's two CLI-created `$all` permission bindings. Existing bindings for an explicit client group are preserved. To grant or change registered-client access, add `--eg-client-group <approved-group>`; `$all` is rejected. The group receives publish and subscribe access to this instance's request and response topics, so it must contain only clients trusted to invoke management actions and read their responses.
+
+`mgmt-actions show` reports binding existence separately from the overall `enabled` flag and warns about legacy `$all` bindings. Missing registered-client bindings are normal for managed-identity-only access.
+
+The repair does not remove other permission bindings or change RBAC assignments. Review overlapping topic spaces, client-group membership, and namespace or inherited RBAC grants separately. Removing one binding does not revoke access granted elsewhere. Allow for authorization propagation, then verify that an unrelated registered client cannot publish requests or subscribe to responses, while ARM invocation still succeeds.
 
 ## Switching Protocols
 

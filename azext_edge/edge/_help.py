@@ -2363,12 +2363,17 @@ def load_iotops_help():
             actions on assets through Event Grid MQTT broker integration.
 
             The operation configures resources across three domains:
-            - Event Grid Namespace: topic space, topic templates, and permission bindings.
+            - Event Grid Namespace: topic space, topic templates, and optional registered-client permission bindings.
             - Device Registry Namespace: managed identity enablement and management endpoint config.
             - IoT Operations Instance: EG dataflow endpoint, dataflow graph, and response dataflow.
 
-            The command is idempotent. If a resource already exists, it is skipped. On partial failure,
-            re-run the command to reach the desired state.
+            The command is idempotent. Existing dataflows are skipped; permission bindings are reconciled.
+            On partial failure, re-run the command to reach the desired state.
+
+            No registered MQTT client access is added by default. Re-running enable removes legacy
+            '$all' bindings created by this command and preserves existing explicit client-group grants.
+            Use --eg-client-group to explicitly grant a group access to this instance's management-action
+            topics. '$all' is not allowed. Other permission bindings and RBAC assignments are not removed.
 
             By default, role assignments (Event Grid TopicSpaces Publisher and Subscriber) are created
             for both the ADR namespace MI and the dataflow authentication identity (AIO extension MI
@@ -2431,6 +2436,9 @@ def load_iotops_help():
             Returns a structured summary with an overall enabled flag and per-domain detail
             sections. A domain that cannot be probed (e.g. missing ADR namespace ref) returns
             null for that section without blocking other domains from being checked.
+
+            Registered-client permission bindings are optional and are not required for enabled=True.
+            Managed identities use RBAC. Legacy '$all' bindings produce a warning to re-run enable.
 
         examples:
         - name: Show management actions configuration for an instance.

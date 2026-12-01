@@ -1684,7 +1684,9 @@ def load_iotops_arguments(self, _):
         context.argument(
             "eg_client_group",
             options_list=["--eg-client-group"],
-            help="Client group for EG permission bindings. Default: $all.",
+            help="Explicit MQTT client group to grant publish and subscribe access to management-action topics. "
+            "By default, no registered-client access is added and legacy $all bindings are removed. "
+            "Existing explicit client-group grants are preserved. $all is not allowed.",
         )
         context.argument(
             "adr_role_ids",

@@ -21,7 +21,6 @@ from azext_edge.edge.providers.orchestration.common import (
     MANAGED_IDENTITY_API_VERSION,
     MGMT_ACTIONS_ADR_ENDPOINT_TYPE,
     MGMT_ACTIONS_DEFAULT_DATAFLOW_PROFILE,
-    MGMT_ACTIONS_DEFAULT_EG_CLIENT_GROUP,
     MGMT_ACTIONS_DEFAULT_MQTT_ENDPOINT,
     MGMT_ACTIONS_DEFAULT_REGISTRY_ENDPOINT,
     MGMT_ACTIONS_GRAPH_ARTIFACT,
@@ -60,6 +59,7 @@ IOTOPS_API_VERSION = DEFAULT_IOTOPS_MGMT_API_VERSION.value
 UAMI_API_VERSION = MANAGED_IDENTITY_API_VERSION
 # Vendored KubernetesConfigurationClient bakes this version internally — no exported constant.
 K8S_EXTENSIONS_API_VERSION = "2023-05-01"
+MQTT_CLIENT_GROUP = "management-clients"
 
 
 # ---------------------------------------------------------------------------
@@ -218,7 +218,7 @@ def _build_permission_binding_response(
     binding_name: str,
     permission: str,
     topic_space_name: str,
-    client_group_name: str = "$all",
+    client_group_name: str = MQTT_CLIENT_GROUP,
 ) -> dict:
     return {
         "id": f"/fake/path/permissionBindings/{binding_name}",
@@ -704,20 +704,21 @@ class TestSetupEgPermissionBindings:
             eg_ctx=eg_ctx,
             instance_resource_id=instance_rid,
             topic_space_name=ts_name,
+            eg_client_group=MQTT_CLIENT_GROUP,
             wait_sec=0,
         )
 
         assert result["publisher"]["name"] == pub_name
-        assert result["publisher"]["clientGroup"] == MGMT_ACTIONS_DEFAULT_EG_CLIENT_GROUP
+        assert result["publisher"]["clientGroup"] == MQTT_CLIENT_GROUP
         assert result["subscriber"]["name"] == sub_name
-        assert result["subscriber"]["clientGroup"] == MGMT_ACTIONS_DEFAULT_EG_CLIENT_GROUP
+        assert result["subscriber"]["clientGroup"] == MQTT_CLIENT_GROUP
         assert len(mocked_responses.calls) == 4
 
         # Verify publisher PUT payload
         pub_body = json.loads(mocked_responses.calls[1].request.body)
         assert pub_body["properties"]["permission"] == "Publisher"
         assert pub_body["properties"]["topicSpaceName"] == ts_name
-        assert pub_body["properties"]["clientGroupName"] == MGMT_ACTIONS_DEFAULT_EG_CLIENT_GROUP
+        assert pub_body["properties"]["clientGroupName"] == MQTT_CLIENT_GROUP
 
         # Verify subscriber PUT payload
         sub_body = json.loads(mocked_responses.calls[3].request.body)
@@ -753,11 +754,12 @@ class TestSetupEgPermissionBindings:
             eg_ctx=eg_ctx,
             instance_resource_id=instance_rid,
             topic_space_name=ts_name,
+            eg_client_group=MQTT_CLIENT_GROUP,
             wait_sec=0,
         )
 
-        assert result["publisher"]["clientGroup"] == MGMT_ACTIONS_DEFAULT_EG_CLIENT_GROUP
-        assert result["subscriber"]["clientGroup"] == MGMT_ACTIONS_DEFAULT_EG_CLIENT_GROUP
+        assert result["publisher"]["clientGroup"] == MQTT_CLIENT_GROUP
+        assert result["subscriber"]["clientGroup"] == MQTT_CLIENT_GROUP
         # Only GET calls, no PUTs
         assert len(mocked_responses.calls) == 2
 
@@ -797,18 +799,19 @@ class TestSetupEgPermissionBindings:
             eg_ctx=eg_ctx,
             instance_resource_id=instance_rid,
             topic_space_name=ts_name,
+            eg_client_group=MQTT_CLIENT_GROUP,
             wait_sec=0,
         )
 
-        assert result["publisher"]["clientGroup"] == MGMT_ACTIONS_DEFAULT_EG_CLIENT_GROUP
-        assert result["subscriber"]["clientGroup"] == MGMT_ACTIONS_DEFAULT_EG_CLIENT_GROUP
+        assert result["publisher"]["clientGroup"] == MQTT_CLIENT_GROUP
+        assert result["subscriber"]["clientGroup"] == MQTT_CLIENT_GROUP
         # 1 GET (pub) + 1 GET (sub 404) + 1 PUT (sub create) = 3
         assert len(mocked_responses.calls) == 3
 
     @pytest.mark.parametrize(
         "eg_client_group, expected_group",
-        [("myCustomGroup", "myCustomGroup"), (None, MGMT_ACTIONS_DEFAULT_EG_CLIENT_GROUP)],
-        ids=["custom-group", "default-group"],
+        [("myCustomGroup", "myCustomGroup"), (MQTT_CLIENT_GROUP, MQTT_CLIENT_GROUP)],
+        ids=["custom-group", "management-group"],
     )
     def test_client_group_passthrough(
         self,
@@ -858,6 +861,98 @@ class TestSetupEgPermissionBindings:
         assert pub_body["properties"]["clientGroupName"] == expected_group
         sub_body = json.loads(mocked_responses.calls[3].request.body)
         assert sub_body["properties"]["clientGroupName"] == expected_group
+
+    @pytest.mark.parametrize(
+        "existing_groups",
+        [(None, None), ("$all", "$all"), ("$all", MQTT_CLIENT_GROUP), (MQTT_CLIENT_GROUP, MQTT_CLIENT_GROUP)],
+        ids=["new-installation", "legacy-installation", "mixed-grants", "explicit-grants"],
+    )
+    def test_no_group_removes_only_legacy_bindings(self, mocked_cmd, mocked_responses: responses, existing_groups):
+        f = _make_base_fixtures()
+        eg_ctx = _make_eg_ctx()
+        for purpose, permission, group in zip(("pub", "sub"), ("Publisher", "Subscriber"), existing_groups):
+            name = f[f"{purpose}_name"]
+            url = _build_eg_endpoint(
+                eg_ctx.namespace_name, eg_ctx.resource_group_name, sub_resource=f"/permissionBindings/{name}",
+            )
+            mocked_responses.add(
+                responses.GET, url,
+                json=_build_permission_binding_response(name, permission, f["ts_name"], group) if group else {
+                    "error": {"code": "ResourceNotFound"},
+                },
+                status=200 if group else 404,
+            )
+            if group == "$all":
+                mocked_responses.add(responses.DELETE, url, status=204)
+                mocked_responses.add(
+                    responses.GET, url, json={"error": {"code": "ResourceNotFound"}}, status=404,
+                )
+
+        provider = MgmtActions(cmd=mocked_cmd)
+        for _ in range(2):
+            result = provider._setup_eg_permission_bindings(
+                eg_ctx=eg_ctx, instance_resource_id=f["instance_rid"], topic_space_name=f["ts_name"], wait_sec=0,
+            )
+            for key, group in zip(("publisher", "subscriber"), existing_groups):
+                expected_group = group if group != "$all" else None
+                assert result[key]["clientGroup"] == expected_group
+                assert result[key]["exists"] is (expected_group is not None)
+
+        assert sum(call.request.method == responses.DELETE for call in mocked_responses.calls) == existing_groups.count(
+            "$all"
+        )
+        assert not any(call.request.method == responses.PUT for call in mocked_responses.calls)
+        assert result["updated"] is False
+
+    def test_explicit_group_replaces_legacy_bindings(self, mocked_cmd, mocked_responses: responses):
+        f = _make_base_fixtures()
+        eg_ctx = _make_eg_ctx()
+        for purpose, permission in (("pub", "Publisher"), ("sub", "Subscriber")):
+            name = f[f"{purpose}_name"]
+            url = _build_eg_endpoint(
+                eg_ctx.namespace_name, eg_ctx.resource_group_name, sub_resource=f"/permissionBindings/{name}",
+            )
+            mocked_responses.add(
+                responses.GET, url,
+                json=_build_permission_binding_response(name, permission, f["ts_name"], "$all"),
+            )
+            mocked_responses.add(
+                responses.PUT, url,
+                json=_build_permission_binding_response(name, permission, f["ts_name"]),
+            )
+
+        result = MgmtActions(cmd=mocked_cmd)._setup_eg_permission_bindings(
+            eg_ctx=eg_ctx, instance_resource_id=f["instance_rid"], topic_space_name=f["ts_name"],
+            eg_client_group=MQTT_CLIENT_GROUP, wait_sec=0,
+        )
+
+        assert result["updated"] is True
+        for call in mocked_responses.calls:
+            if call.request.method == responses.PUT:
+                properties = json.loads(call.request.body)["properties"]
+                assert properties["clientGroupName"] == MQTT_CLIENT_GROUP
+                assert properties["topicSpaceName"] == f["ts_name"]
+        assert result["publisher"]["clientGroup"] == MQTT_CLIENT_GROUP
+        assert result["subscriber"]["clientGroup"] == MQTT_CLIENT_GROUP
+
+    def test_legacy_binding_delete_failure_is_not_ignored(self, mocked_cmd, mocked_responses: responses):
+        f = _make_base_fixtures()
+        eg_ctx = _make_eg_ctx()
+        url = _build_eg_endpoint(
+            eg_ctx.namespace_name, eg_ctx.resource_group_name, sub_resource=f"/permissionBindings/{f['pub_name']}",
+        )
+        mocked_responses.add(
+            responses.GET, url,
+            json=_build_permission_binding_response(f["pub_name"], "Publisher", f["ts_name"], "$all"),
+        )
+        mocked_responses.add(
+            responses.DELETE, url, status=403, json={"error": {"code": "AuthorizationFailed", "message": "Denied"}},
+        )
+
+        with pytest.raises(HttpResponseError, match="Denied"):
+            MgmtActions(cmd=mocked_cmd)._setup_eg_permission_bindings(
+                eg_ctx=eg_ctx, instance_resource_id=f["instance_rid"], topic_space_name=f["ts_name"], wait_sec=0,
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -2705,7 +2800,7 @@ class TestEnable:
     ) -> None:
         """Register HTTP mocks for an enable() call.
 
-        Registers 16 calls (or 17 with mi_response) in the exact order
+        Registers 14 calls (or 15 with mi_response) in the exact order
         the enable() method issues them:
           Instance GET → EG namespace GET → (UAMI GET) → topic space → permission bindings
           → ADR namespace GET/PATCH → dataflow endpoint → dataflow graph → response dataflow.
@@ -2753,19 +2848,13 @@ class TestEnable:
             json=_build_topic_space_response(ts_name, _get_expected_topic_templates(instance_name)),
             status=200,
         )
-        # Permission bindings (pub + sub): each GET 404, PUT 200
-        for name, perm in [(pub_name, "Publisher"), (sub_name, "Subscriber")]:
+        # No registered-client grants by default: only probe for legacy bindings.
+        for name in (pub_name, sub_name):
             mocked_responses.add(
                 method=responses.GET,
                 url=_build_eg_endpoint(ns_name, rg, sub_resource=f"/permissionBindings/{name}"),
                 json={"error": {"code": "ResourceNotFound"}},
                 status=404,
-            )
-            mocked_responses.add(
-                method=responses.PUT,
-                url=_build_eg_endpoint(ns_name, rg, sub_resource=f"/permissionBindings/{name}"),
-                json=_build_permission_binding_response(name, perm, ts_name),
-                status=200,
             )
         # ADR namespace: GET, PATCH 200
         mocked_responses.add(
@@ -2900,9 +2989,11 @@ class TestEnable:
         assert "exists" not in eg["topicSpace"]  # internal flag stripped
 
         assert eg["permissionBindings"]["publisher"]["name"] == f["pub_name"]
-        assert eg["permissionBindings"]["publisher"]["clientGroup"] == MGMT_ACTIONS_DEFAULT_EG_CLIENT_GROUP
+        assert eg["permissionBindings"]["publisher"]["clientGroup"] is None
+        assert eg["permissionBindings"]["publisher"]["exists"] is False
         assert eg["permissionBindings"]["subscriber"]["name"] == f["sub_name"]
-        assert eg["permissionBindings"]["subscriber"]["clientGroup"] == MGMT_ACTIONS_DEFAULT_EG_CLIENT_GROUP
+        assert eg["permissionBindings"]["subscriber"]["clientGroup"] is None
+        assert eg["permissionBindings"]["subscriber"]["exists"] is False
 
         # -- Assert deviceRegistryNamespace section --
         adr = result["deviceRegistryNamespace"]
@@ -2919,8 +3010,15 @@ class TestEnable:
         # -- Assert roleAssignments section --
         assert result["roleAssignments"] == mock_role_result
 
-        # -- Assert total HTTP call count: 16 --
-        assert len(mocked_responses.calls) == 16
+        assert len(mocked_responses.calls) == 14
+
+    @pytest.mark.parametrize("client_group", ["$all", "", "  ", " $all "])
+    def test_invalid_client_group_fails_before_resource_changes(self, mocked_cmd, mocked_responses, client_group):
+        with pytest.raises(InvalidArgumentValueError, match="explicit client group"):
+            MgmtActions(cmd=mocked_cmd).enable(
+                name="instance", resource_group_name="rg", eg_resource_id="eg", eg_client_group=client_group,
+            )
+        assert not mocked_responses.calls
 
     @pytest.mark.parametrize("version", ["1.0.0", ""], ids=["below-minimum", "empty-string"])
     def test_invalid_version(self, mocked_cmd, mocked_responses: responses, version: str):
@@ -3006,7 +3104,7 @@ class TestEnable:
         resp_put_url = mocked_responses.calls[-1].request.url
         assert f"/dataflowProfiles/{custom_profile}/" in resp_put_url
 
-        assert len(mocked_responses.calls) == 16
+        assert len(mocked_responses.calls) == 14
 
     def test_user_assigned_mi(self, mocked_cmd, mocked_responses: responses, mocker):
         """enable() configures UserAssignedManagedIdentity auth when mi_user_assigned is provided."""
@@ -3033,8 +3131,10 @@ class TestEnable:
         assert result["instance"]["dataflowEndpoint"]["name"] == f["ep_name"]
 
         # Verify the endpoint PUT body contains UserAssignedManagedIdentity auth
-        # Index 12: UAMI GET(2) + topic space(3-4) + bindings(5-8) + ADR(9-10) + ep GET(11) + ep PUT(12)
-        endpoint_put_call = mocked_responses.calls[12]
+        endpoint_put_call = next(
+            call for call in mocked_responses.calls
+            if call.request.method == responses.PUT and "/dataflowEndpoints/" in call.request.url
+        )
         endpoint_body = json.loads(endpoint_put_call.request.body)
         auth = endpoint_body["properties"]["mqttSettings"]["authentication"]
         assert auth["method"] == "UserAssignedManagedIdentity"
@@ -3043,7 +3143,7 @@ class TestEnable:
         assert uami_settings["tenantId"] == mi_tenant_id
         assert uami_settings["scope"] == f"{MGMT_ACTIONS_EG_AUDIENCE}/.default"
 
-        assert len(mocked_responses.calls) == 17
+        assert len(mocked_responses.calls) == 15
 
     @pytest.mark.parametrize("use_uami", [False, True], ids=["extension-mi", "uami"])
     def test_roles_assigned_before_dataflows(self, mocked_cmd, mocked_responses: responses, mocker, use_uami):
@@ -3137,7 +3237,7 @@ class TestEnable:
         mock_resolve.assert_not_called()
         mock_setup_ra.assert_not_called()
 
-        assert len(mocked_responses.calls) == 16
+        assert len(mocked_responses.calls) == 14
 
 
 # ---------------------------------------------------------------------------
@@ -3987,7 +4087,7 @@ class TestShow:
         include_topic_space: bool = True,
         include_pub_binding: bool = True,
         include_sub_binding: bool = True,
-        client_group: str = MGMT_ACTIONS_DEFAULT_EG_CLIENT_GROUP,
+        client_group: str = MQTT_CLIENT_GROUP,
         eg_subscription_id: Optional[str] = None,
         # AIO control (forwarded to _register_show_aio_mocks)
         include_ep: bool = True,
@@ -4201,9 +4301,9 @@ class TestShow:
         assert eg["topicSpace"]["exists"] is True
         assert len(eg["topicSpace"]["topicTemplates"]) == 2
         assert eg["permissionBindings"]["publisher"]["name"] == f["pub_name"]
-        assert eg["permissionBindings"]["publisher"]["clientGroup"] == MGMT_ACTIONS_DEFAULT_EG_CLIENT_GROUP
+        assert eg["permissionBindings"]["publisher"]["clientGroup"] == MQTT_CLIENT_GROUP
         assert eg["permissionBindings"]["subscriber"]["name"] == f["sub_name"]
-        assert eg["permissionBindings"]["subscriber"]["clientGroup"] == MGMT_ACTIONS_DEFAULT_EG_CLIENT_GROUP
+        assert eg["permissionBindings"]["subscriber"]["clientGroup"] == MQTT_CLIENT_GROUP
         assert eg["permissionBindings"]["exists"] is True
 
         # -- deviceRegistryNamespace section --
@@ -4217,6 +4317,25 @@ class TestShow:
 
         # instance GET + ADR GET + EG NS GET + TS GET + Pub GET + Sub GET + EP GET + Graph GET + Resp GET
         assert len(mocked_responses.calls) == 9
+
+    def test_enabled_without_registered_client_grants(self, mocked_cmd, mocked_responses: responses):
+        f = self._make_show_fixtures()
+        self._register_show_mocks(mocked_responses, f, include_pub_binding=False, include_sub_binding=False)
+
+        result = MgmtActions(cmd=mocked_cmd).show(name=f["instance_name"], resource_group_name=f["rg"])
+
+        assert result["enabled"] is True
+        assert result["eventGrid"]["permissionBindings"]["exists"] is False
+        assert result["eventGrid"]["permissionBindings"]["publisher"]["exists"] is False
+        assert result["eventGrid"]["permissionBindings"]["subscriber"]["exists"] is False
+
+    def test_warns_about_legacy_bindings(self, mocked_cmd, mocked_responses: responses, caplog):
+        f = self._make_show_fixtures()
+        self._register_show_mocks(mocked_responses, f, client_group="$all")
+
+        MgmtActions(cmd=mocked_cmd).show(name=f["instance_name"], resource_group_name=f["rg"])
+
+        assert "Re-run 'az iot ops mgmt-actions enable'" in caplog.text
 
     def test_no_management_endpoint(self, mocked_cmd, mocked_responses: responses):
         """ADR namespace exists but no management endpoint entry → enabled=False, ADR populated, no EG."""
@@ -4281,7 +4400,7 @@ class TestShow:
         mocked_responses: responses,
         missing_resource: str,
     ):
-        """Missing EG sub-resource → enabled=False with exists flags showing which is missing."""
+        """Only the topic space is required; registered-client bindings are optional."""
         f = self._make_show_fixtures()
         kwargs = {
             "include_topic_space": missing_resource != "topic_space",
@@ -4294,7 +4413,7 @@ class TestShow:
         result = provider.show(name=f["instance_name"], resource_group_name=f["rg"])
 
         self._assert_4_key_shape(result)
-        assert result["enabled"] is False
+        assert result["enabled"] is (missing_resource != "topic_space")
         self._assert_instance_all_exist(result, f)
         # EG section populated with exists flags
         eg = result["eventGrid"]
