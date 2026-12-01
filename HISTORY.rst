@@ -24,3 +24,6 @@ unreleased
   and trace collection failures are now visible as warnings.
 * Long-running Azure operations are first checked after 2, 3, 5 and 10 seconds, then every 15 seconds,
   so quick operations complete sooner. The number of checks is unchanged.
+* ``iot ops mgmt-actions enable``: Assign Event Grid roles before creating the dataflow endpoint,
+  request graph, and response dataflow to avoid starting dataflows before access is assigned.
+  Role propagation can still delay connectivity.
