@@ -39,19 +39,13 @@ All k8s interaction commands include an optional `--context` param. If none is p
 
 Comprehensive documentation is available in the [Wiki](https://github.com/Azure/azure-iot-ops-cli-extension/wiki/Azure-IoT-Ops-Reference).
 
-### Cluster readiness opt-out for constrained devices
+### Cluster readiness checks
 
 `az iot ops init` does **not** run optional cluster readiness checks by default.
-They run only when `--check-cluster` is enabled. To explicitly opt out, use:
-
-```azurecli
-az iot ops init --cluster <arc-cluster> -g <resource-group> --check-cluster false
-```
-
-This skips the optional Arc configuration, Kubernetes version, and node architecture,
-allocatable CPU, and allocatable memory checks. The current memory check requires
+Enable them with `--check-cluster` to check Arc configuration, Kubernetes version,
+and node architecture, allocatable CPU, and allocatable memory. The memory check requires
 `16G` (16 billion bytes) of **allocatable** memory, not hardware capacity or current
-free memory. Skipping readiness checks can leave unsupported or under-resourced
+free memory. Leaving readiness checks disabled can leave unsupported or under-resourced
 configurations undetected; it does not make the device a supported deployment target.
 
 The architecture readiness check accepts `amd64` and `arm64`. ARM64 support is for
@@ -68,13 +62,13 @@ Runtime webhook admission is a separate gate. On a runtime that supports the set
 can lower its memory-admission threshold, but this is an additional option for an
 otherwise complete create command, not a complete deployment recipe. It does not
 change the CLI readiness check or configure the Tiny/low-footprint profile. Likewise,
-the CLI opt-out does not change the webhook threshold.
+the CLI readiness setting does not change the webhook threshold.
 
-For the 2612 workaround, verify the CLI version with
+Verify the CLI version with
 `az extension show --name azure-iot-ops --query version -o tsv` and check
 `az iot ops init --help`. Successful deployment on real 8-GB hardware still requires
 validation of the selected runtime, its admission threshold, and the complete
-Tiny/low-footprint configuration. This workaround is not an announcement of
+Tiny/low-footprint configuration. This guidance is not an announcement of
 8-GB production support or confirmation that the webhook default has changed.
 
 ### Management actions on existing instances
