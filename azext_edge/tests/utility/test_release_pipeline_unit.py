@@ -1875,7 +1875,7 @@ def test_yaml_parallel_qualification_requires_all_gates_and_no_default_publicati
     assert [step["checkout"] for step in job["steps"] if "checkout" in step] == ["none"]
     index = next(step for step in job["steps"] if "${{ if parameters.createIndexPr }}" in step)
     assert " index " in json.dumps(index)
-    assert "ReleaseGitHubToken" not in json.dumps(template["stages"][:-1])
+    assert "IndexPrGitHubPat" not in json.dumps(template["stages"][:-1])
     assert "aziotops_release_publish" not in json.dumps(template["stages"][:-1])
     assert stages["Publish"]["variables"][0] == {"group": "aziotops_release_publish"}
     assert "Plan" not in json.dumps(root) + json.dumps(template)
@@ -1965,13 +1965,14 @@ def test_publish_uses_a_scoped_github_app_token_and_revokes_it():
     assert '-d \'{"repositories":["' + name + '"],"permissions":{"contents":"write","workflows":"write"}}\'' in script
     assert '/sign?api-version=7.4"' in script and '"alg":"RS256"' in script
     assert "##vso[task.setvariable variable=GitHubAppToken;issecret=true]$tok" in script
-    assert "set -x" not in script and "ReleaseGitHubToken" not in json.dumps(mint)
+    assert "set -x" not in script and "IndexPrGitHubPat" not in json.dumps(mint)
     assert publish["env"]["RELEASE_GITHUB_TOKEN"] == "$(GitHubAppToken)"
     assert revoke["condition"] == "always()"
     assert revoke["env"] == {"GH_APP_TOKEN": "$(GitHubAppToken)"}
     assert "-X DELETE" in revoke["bash"] and "https://api.github.com/installation/token" in revoke["bash"]
     index = next(step for step in steps if "${{ if parameters.createIndexPr }}" in step)
-    assert index["${{ if parameters.createIndexPr }}"][0]["env"]["RELEASE_GITHUB_TOKEN"] == "$(ReleaseGitHubToken)"
+    assert index["${{ if parameters.createIndexPr }}"][0]["env"]["RELEASE_GITHUB_TOKEN"] == "$(IndexPrGitHubPat)"
+    assert "ReleaseGitHubToken" not in json.dumps(steps)
 
 
 def test_security_stages_verified_engine_before_scanning_without_reducing_coverage():
