@@ -1846,35 +1846,29 @@ def test_yaml_parallel_qualification_requires_all_gates_and_no_default_publicati
         stages.update({stage["stage"]: stage for stage in next(iter(conditional.values()))})
     for name in ("Integration", "Upload", "Publish"):
         for dependency in stages[name]["dependsOn"]:
-            if isinstance(dependency, dict):
-                continue
             assert f"eq(dependencies.{dependency}.result, 'Succeeded')" in stages[name]["condition"]
     job, = stages["Integration"]["jobs"]
     assert "$(" not in job["displayName"]
     assert "strategy" not in job
     assert job["templateContext"]["outputs"][0]["artifact"] == "release-integration-$(System.JobAttempt)"
     assert "cohort" not in json.dumps(job).lower()
-    assert stages["Unit"]["dependsOn"] == "Resolve"
+    assert stages["Unit"]["dependsOn"] == ["Resolve", "CommandLint"]
     assert stages["Integration"]["dependsOn"] == ["Resolve", "Build", "Security", "CommandLint", "IndexCompatibility"]
     assert "dependencies.Unit" not in stages["Integration"]["condition"]
-    assert stages["Publish"]["dependsOn"] == [
-        "Resolve", "Build", "Unit", "Security", "CommandLint", "IndexCompatibility",
-        {"${{ if not(parameters.skipIntegrationTests) }}": ["Integration"]},
-    ]
+    assert stages["Publish"]["dependsOn"] == ["Resolve", "Build", "Security", "CommandLint", "IndexCompatibility"]
     assert list(template["stages"][-3]) == ["${{ if not(parameters.skipIntegrationTests) }}"]
     assert list(template["stages"][-2]) == [
         "${{ if and(eq(parameters.mode, 'Validate'), parameters.uploadWheelToBlob) }}"
     ]
     assert list(template["stages"][-1]) == ["${{ if in(parameters.mode, 'Draft', 'Release') }}"]
-    assert "or(${{ parameters.skipIntegrationTests }}, eq(dependencies.Integration.result, 'Succeeded'))" in (
-        stages["Publish"]["condition"]
-    )
     access = next(step for step in stages["Resolve"]["jobs"][0]["steps"]
                   if "${{ if not(parameters.skipIntegrationTests) }}" in step)
     assert " release_pipeline.py access" in json.dumps(access).replace("tools/", "")
     assert "ReleaseStorageServiceConnection" not in json.dumps(template)
     assert "Upload wheel only" not in json.dumps(template)
-    assert "eq(dependencies.Unit.result, 'Succeeded')" in stages["Publish"]["condition"]
+    for name in ("Upload", "Publish"):
+        assert "dependencies.Unit" not in stages[name]["condition"]
+        assert "dependencies.Integration" not in stages[name]["condition"]
     job = stages["Publish"]["jobs"][0]
     assert job["templateContext"]["type"] == "releaseJob"
     assert job["templateContext"]["isProduction"] is True
@@ -1891,9 +1885,6 @@ def test_yaml_parallel_qualification_requires_all_gates_and_no_default_publicati
     assert stages["Upload"]["dependsOn"] == stages["Publish"]["dependsOn"]
     assert "eq(variables['Build.SourceBranch'], 'refs/heads/dev')" in stages["Upload"]["condition"]
     assert "eq(variables['Build.Repository.Name'], 'Azure/azure-iot-ops-cli-extension')" in (
-        stages["Upload"]["condition"]
-    )
-    assert "or(${{ parameters.skipIntegrationTests }}, eq(dependencies.Integration.result, 'Succeeded'))" in (
         stages["Upload"]["condition"]
     )
     upload = stages["Upload"]["jobs"][0]

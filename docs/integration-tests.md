@@ -295,7 +295,7 @@ Definition setup requires authorizing the existing `iotupx-ops-integration` pool
 and Public's existing shared Trust Bundle environment/exclusive lock. Profiles reuse
 the current subscriptions and resource groups, including Fairfax's `v1` group. No new
 secret variables are required. The reviewed Public daily schedules and held Fairfax
-plans are listed in [Contributing](../CONTRIBUTING.md#released-version-monitors).
+plans are defined in the `.azure-devops/release-monitor*.yml` and `branch-health*.yml` wrappers.
 Retain all run artifacts through retries.
 Health-only definitions use repository property `reportBuildStatus: 'false'`: results
 remain in ADO/the dashboard instead of attaching health status to the automation commit.
