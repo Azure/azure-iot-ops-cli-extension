@@ -1926,7 +1926,7 @@ def load_iotops_help():
                       and allocatable memory. Leaving these checks disabled can leave an unsuitable
                       cluster undetected. Other pre-flight
                       checks, including resource provider registration and cluster health validation,
-                      remain enabled by default. This option does not bypass runtime webhook admission.
+                      remain enabled by default.
 
                       Note: --*-config options allow override of default config settings.
 

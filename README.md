@@ -57,20 +57,6 @@ Other validations remain active, including resource provider registration and cl
 health validation by default. Do not use the broader `--no-preflight` option just to
 skip readiness checks. `--check-cluster` is an `init` option, not a `create` option.
 
-Runtime webhook admission is a separate gate. On a runtime that supports the setting,
-`az iot ops create --ops-config operator.webhook.validation.minCapacityMemoryGB=8`
-can lower its memory-admission threshold, but this is an additional option for an
-otherwise complete create command, not a complete deployment recipe. It does not
-change the CLI readiness check or configure the Tiny/low-footprint profile. Likewise,
-the CLI readiness setting does not change the webhook threshold.
-
-Verify the CLI version with
-`az extension show --name azure-iot-ops --query version -o tsv` and check
-`az iot ops init --help`. Successful deployment on real 8-GB hardware still requires
-validation of the selected runtime, its admission threshold, and the complete
-Tiny/low-footprint configuration. This guidance is not an announcement of
-8-GB production support or confirmation that the webhook default has changed.
-
 ### Management actions on existing instances
 
 Management-actions enablement selects the newest CLI-supported stable API enabled for its
