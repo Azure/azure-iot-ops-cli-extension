@@ -47,6 +47,8 @@ EVENTGRID_API_VERSION = "2025-02-15"
 IOTOPS_RP = "Microsoft.IoTOperations"
 IOTOPS_API_VERSION = get_runtime_catalog().get(RuntimeChannel.PREVIEW).iotops_api_version
 
+pytestmark = pytest.mark.usefixtures("mocked_confirm")
+
 MOCK_EXTENDED_LOCATION: dict = {
     "name": (
         f"/subscriptions/{ZEROED_SUBSCRIPTION}/resourceGroups/test-rg"
@@ -61,7 +63,7 @@ def suppress_workflow_display(mocker):
     """Prevent WorkflowDisplay and render_summary from writing to stderr during tests."""
     mocker.patch("azext_edge.edge.providers.orchestration.live_data.WorkflowDisplay")
     mocker.patch("azext_edge.edge.providers.orchestration.live_data.render_summary")
-    mocker.patch("azext_edge.edge.providers.orchestration.live_data.console")
+    return mocker.patch("azext_edge.edge.providers.orchestration.live_data.console")
 
 
 # ---------------------------------------------------------------------------
@@ -173,9 +175,10 @@ def _build_eg_namespace_response(
     topic_spaces_state: str = "Enabled",
     mqtt_hostname: str = "test-ns.eastus-1.ts.eventgrid.azure.net",
     subscription_id: Optional[str] = None,
+    max_client_sessions: Optional[int] = 10,
 ) -> dict:
     sub_id = subscription_id or ZEROED_SUBSCRIPTION
-    return {
+    namespace = {
         "id": (
             f"/subscriptions/{sub_id}/resourceGroups/{resource_group_name}"
             f"/providers/{EVENTGRID_RP}/namespaces/{namespace_name}"
@@ -190,6 +193,11 @@ def _build_eg_namespace_response(
             },
         },
     }
+    if max_client_sessions is not None:
+        namespace["properties"]["topicSpacesConfiguration"][
+            "maximumClientSessionsPerAuthenticationName"
+        ] = max_client_sessions
+    return namespace
 
 
 def _build_adr_namespace_response(
@@ -1202,8 +1210,10 @@ def _register_enable_mocks(
     instance_rid: str,
     *,
     mi_response: Optional[dict] = None,
+    max_client_sessions: Optional[int] = 10,
 ) -> None:
     ts_name = get_live_data_topic_space_name(instance_rid)
+    eg_subscription_id = eg_rid.split("/")[2]
     # 1. instance GET
     mocked_responses.add(
         method=responses.GET, url=_build_iotops_endpoint(instance_name, rg),
@@ -1211,8 +1221,11 @@ def _register_enable_mocks(
     )
     # 2. EG namespace GET (validation)
     mocked_responses.add(
-        method=responses.GET, url=_build_eg_endpoint(ns_name, rg),
-        json=_build_eg_namespace_response(ns_name, rg, mqtt_hostname=hostname), status=200,
+        method=responses.GET, url=_build_eg_endpoint(ns_name, rg, subscription_id=eg_subscription_id),
+        json=_build_eg_namespace_response(
+            ns_name, rg, mqtt_hostname=hostname, subscription_id=eg_subscription_id,
+            max_client_sessions=max_client_sessions,
+        ), status=200,
     )
     # 3. (optional) UAMI GET
     if mi_response is not None:
@@ -1221,11 +1234,15 @@ def _register_enable_mocks(
         )
     # topic space GET 404 + PUT
     mocked_responses.add(
-        method=responses.GET, url=_build_eg_endpoint(ns_name, rg, sub_resource=f"/topicSpaces/{ts_name}"),
+        method=responses.GET, url=_build_eg_endpoint(
+            ns_name, rg, subscription_id=eg_subscription_id, sub_resource=f"/topicSpaces/{ts_name}",
+        ),
         json={"error": {"code": "ResourceNotFound"}}, status=404,
     )
     mocked_responses.add(
-        method=responses.PUT, url=_build_eg_endpoint(ns_name, rg, sub_resource=f"/topicSpaces/{ts_name}"),
+        method=responses.PUT, url=_build_eg_endpoint(
+            ns_name, rg, subscription_id=eg_subscription_id, sub_resource=f"/topicSpaces/{ts_name}",
+        ),
         json={"id": "/fake", "name": ts_name}, status=200,
     )
     # dataflow profile GET 404 + PUT
@@ -1268,6 +1285,131 @@ def _register_enable_mocks(
 
 
 class TestEnable:
+    @pytest.mark.parametrize("current_limit", [None, 1, 9, 10, 11, 100])
+    @pytest.mark.parametrize("cross_subscription", [False, True])
+    def test_session_limit_and_confirmation(
+        self, mocked_cmd, mocked_responses, mocked_confirm, mocker, suppress_workflow_display,
+        current_limit, cross_subscription,
+    ):
+        subscription_id = "11111111-1111-1111-1111-111111111111" if cross_subscription else ZEROED_SUBSCRIPTION
+        eg_rid = _build_eg_resource_id("eg", "rg", subscription_id)
+        namespace_url = _build_eg_endpoint("eg", "rg", subscription_id)
+        instance = _build_instance_response("instance", "rg")
+        _register_enable_mocks(
+            mocked_responses, "instance", "rg", "eg", "instance-adr-ns", eg_rid,
+            "eg.example.com", instance["id"], max_client_sessions=current_limit,
+        )
+        needs_update = current_limit is None or current_limit < 10
+        if needs_update:
+            mocked_responses.add(
+                responses.PATCH, namespace_url, json=_build_eg_namespace_response("eg", "rg"),
+                match=[responses.matchers.json_params_matcher({
+                    "properties": {"topicSpacesConfiguration": {"maximumClientSessionsPerAuthenticationName": 10}},
+                })],
+            )
+        mocker.patch.object(LiveData, "_resolve_ops_extension_identity", return_value="pub-pid")
+        mocker.patch.object(LiveData, "_setup_role_assignments", return_value={})
+
+        def confirm_before_writes(*_args, **_kwargs):
+            assert all(call.request.method == "GET" for call in mocked_responses.calls)
+            return True
+
+        mocked_confirm.ask.side_effect = confirm_before_writes
+        result = LiveData(mocked_cmd).enable("instance", "rg", eg_rid, wait_sec=0)
+
+        assert result["eventGrid"]["namespace"]["subscriptionId"] == subscription_id
+        mocked_confirm.ask.assert_called_once_with("Continue?")
+        writes = [call for call in mocked_responses.calls if call.request.method != "GET"]
+        namespace_updates = [call for call in writes if call.request.url == namespace_url]
+        assert len(namespace_updates) == int(needs_update)
+        if needs_update:
+            assert writes[0] == namespace_updates[0]
+        message = suppress_workflow_display.print.call_args.args[0]
+        assert '"instance"' in message
+        assert eg_rid in message
+        assert "grants managed identities permission to publish and subscribe" in message
+        assert "all identities in the namespace" in message
+        assert "may increase Azure spend" in message
+        if needs_update:
+            assert f"from {current_limit if current_limit is not None else 1} to 10" in message
+        else:
+            assert f"already {current_limit} and will be preserved" in message
+            assert "increases" not in message
+
+    @pytest.mark.parametrize("confirm_yes,accepted", [(None, False), (None, True), (True, False)])
+    def test_enable_confirmation_controls_writes(
+        self, mocked_cmd, mocked_responses, mocked_confirm, suppress_workflow_display, caplog, confirm_yes, accepted,
+    ):
+        mocked_responses.assert_all_requests_are_fired = False
+        eg_rid = _build_eg_resource_id("eg", "rg")
+        instance = _build_instance_response("instance", "rg")
+        _register_enable_mocks(
+            mocked_responses, "instance", "rg", "eg", "instance-adr-ns", eg_rid,
+            "eg.example.com", instance["id"], max_client_sessions=1,
+        )
+        mocked_responses.add(
+            responses.PATCH, _build_eg_endpoint("eg", "rg"), json=_build_eg_namespace_response("eg", "rg"),
+        )
+        mocked_confirm.ask.return_value = accepted
+        result = LiveData(mocked_cmd).enable(
+            "instance", "rg", eg_rid, skip_role_assignments=True, confirm_yes=confirm_yes, wait_sec=0,
+        )
+        if confirm_yes:
+            mocked_confirm.ask.assert_not_called()
+            suppress_workflow_display.print.assert_not_called()
+        else:
+            mocked_confirm.ask.assert_called_once_with("Continue?")
+            message = suppress_workflow_display.print.call_args.args[0]
+            assert "Role assignments are skipped (--skip-ra)" in message
+            assert "grants managed identities" not in message
+        if accepted or confirm_yes:
+            assert result is not None
+            assert any(call.request.method == "PATCH" for call in mocked_responses.calls)
+        else:
+            assert result is None
+            assert all(call.request.method == "GET" for call in mocked_responses.calls)
+            assert "Live Data enablement cancelled." in caplog.text
+
+    @pytest.mark.parametrize("failure", ["forbidden", "polling"])
+    def test_session_limit_failure_stops_enablement(
+        self, mocked_cmd, mocked_responses, mocker, failure,
+    ):
+        mocked_responses.assert_all_requests_are_fired = False
+        eg_rid = _build_eg_resource_id("eg", "rg")
+        instance = _build_instance_response("instance", "rg")
+        _register_enable_mocks(
+            mocked_responses, "instance", "rg", "eg", "instance-adr-ns", eg_rid,
+            "eg.example.com", instance["id"], max_client_sessions=1,
+        )
+        if failure == "forbidden":
+            mocked_responses.add(
+                responses.PATCH, _build_eg_endpoint("eg", "rg"), status=403,
+                json={"error": {"code": "AuthorizationFailed", "message": "Namespace update denied"}},
+            )
+        else:
+            mocked_responses.add(
+                responses.PATCH, _build_eg_endpoint("eg", "rg"), json=_build_eg_namespace_response("eg", "rg"),
+            )
+            mocker.patch(
+                "azext_edge.edge.providers.orchestration.live_data.wait_for_terminal_state",
+                side_effect=HttpResponseError(message="Namespace update denied"),
+            )
+
+        with pytest.raises(ValidationError) as exc:
+            LiveData(mocked_cmd).enable("instance", "rg", eg_rid, skip_role_assignments=True, wait_sec=0)
+
+        message = str(exc.value)
+        assert eg_rid in message
+        assert "Microsoft.EventGrid/namespaces/write" in message
+        assert "az resource update --ids" in message
+        assert "maximumClientSessionsPerAuthenticationName=10" in message
+        assert "Namespace update denied" in message
+        assert isinstance(exc.value.__cause__, HttpResponseError)
+        writes = [call for call in mocked_responses.calls if call.request.method != "GET"]
+        assert len(writes) == 1
+        assert writes[0].request.method == "PATCH"
+        assert writes[0].request.url == _build_eg_endpoint("eg", "rg")
+
     def test_happy_path_sami(self, mocked_cmd, mocked_responses: responses, mocker):
         rg = generate_random_string()
         instance_name = generate_random_string()
@@ -1960,9 +2102,6 @@ class TestShow:
 # ---------------------------------------------------------------------------
 
 
-PROMPT_TARGET = "azext_edge.edge.providers.orchestration.live_data.should_continue_prompt"
-
-
 class TestDisable:
     def _register_discovery(
         self, mocked_responses, instance_name, rg, ns_name, adr_ns, eg_rid, hostname, ts_name, mixed_case=False,
@@ -2005,7 +2144,7 @@ class TestDisable:
         )
 
     @pytest.mark.parametrize("mixed_case", [False, True])
-    def test_full_teardown(self, mocked_cmd, mocked_responses: responses, mocker, mixed_case):
+    def test_full_teardown(self, mocked_cmd, mocked_responses: responses, mocked_confirm, mixed_case):
         rg = generate_random_string()
         instance_name = generate_random_string()
         ns_name = generate_random_string()
@@ -2017,7 +2156,6 @@ class TestDisable:
             f"/providers/{IOTOPS_RP}/instances/{instance_name}"
         )
         ts_name = get_live_data_topic_space_name(instance_rid)
-        mocker.patch(PROMPT_TARGET, return_value=True)
         self._register_discovery(
             mocked_responses, instance_name, rg, ns_name, adr_ns, eg_rid, hostname, ts_name, mixed_case=mixed_case,
         )
@@ -2051,6 +2189,7 @@ class TestDisable:
 
         provider = LiveData(cmd=mocked_cmd)
         provider.disable(name=instance_name, resource_group_name=rg, confirm_yes=True, wait_sec=0)
+        mocked_confirm.ask.assert_not_called()
         methods = [c.request.method for c in mocked_responses.calls]
         assert methods.count("DELETE") == 3
         assert "PUT" in methods  # endpoint entry removed via begin_create_or_replace
@@ -2100,7 +2239,9 @@ class TestDisable:
             mocked_responses.add(responses.GET, endpoint, json={"properties": {}}, status=200)
             mocked_responses.add(responses.DELETE, endpoint, status=204)
 
-    def test_prompt_declined(self, mocked_cmd, mocked_responses: responses, mocker):
+    def test_prompt_declined(
+        self, mocked_cmd, mocked_responses: responses, mocked_confirm, suppress_workflow_display, caplog,
+    ):
         rg = generate_random_string()
         instance_name = generate_random_string()
         ns_name = generate_random_string()
@@ -2112,7 +2253,7 @@ class TestDisable:
             f"/providers/{IOTOPS_RP}/instances/{instance_name}"
         )
         ts_name = get_live_data_topic_space_name(instance_rid)
-        mocker.patch(PROMPT_TARGET, return_value=False)
+        mocked_confirm.ask.return_value = False
         self._register_discovery(mocked_responses, instance_name, rg, ns_name, adr_ns, eg_rid, hostname, ts_name)
 
         provider = LiveData(cmd=mocked_cmd)
@@ -2120,6 +2261,16 @@ class TestDisable:
         methods = [c.request.method for c in mocked_responses.calls]
         assert "DELETE" not in methods
         assert "PUT" not in methods
+        assert "PATCH" not in methods
+        mocked_confirm.ask.assert_called_once_with("Continue?")
+        message = suppress_workflow_display.print.call_args.args[0]
+        assert instance_name in message
+        assert "Active live data sessions will stop receiving data" in message
+        assert "including session dataflow graphs" in message
+        assert "namespace-scoped permissions are preserved" in message
+        assert "Other instances' live data configuration remains unchanged" in message
+        assert "session limit is not reduced" in message
+        assert "Live Data disablement cancelled." in caplog.text
 
 
 # ---------------------------------------------------------------------------
@@ -2738,6 +2889,7 @@ class TestCommandAdapters:
             eg_resource_id="eg",
             user_object_ids=["11111111-1111-1111-1111-111111111111"],
             subscriber_object_ids=["22222222-2222-2222-2222-222222222222"],
+            confirm_yes=True,
         )
         mock_provider.enable.assert_called_once()
         assert mock_provider.enable.call_args.kwargs["name"] == "i"
@@ -2747,6 +2899,7 @@ class TestCommandAdapters:
         assert mock_provider.enable.call_args.kwargs["subscriber_object_ids"] == [
             "22222222-2222-2222-2222-222222222222"
         ]
+        assert mock_provider.enable.call_args.kwargs["confirm_yes"] is True
 
     def test_show_delegates(self, mocker):
         from azext_edge.edge import commands_live_data

@@ -28,6 +28,7 @@ from .common import (
     LIVE_DATA_ADR_API_VERSION,
     LIVE_DATA_ADR_ENDPOINT_TYPE,
     LIVE_DATA_ENDPOINT_NAME,
+    LIVE_DATA_MIN_CLIENT_SESSIONS,
     LIVE_DATA_PROFILE_NAME,
     LIVE_DATA_TOPIC_TEMPLATE,
     LIVE_DATA_TOPICSPACE_PREFIX,
@@ -47,7 +48,7 @@ if TYPE_CHECKING:
     from ...vendor.clients.eventgridmgmt import EventGridManagementClient
 
 logger = get_logger(__name__)
-console = Console()
+console = Console(stderr=True)
 
 LIVE_DATA_RUNTIME_REQUIREMENT = OperationRequirements(
     "Live Data", channels={RuntimeChannel.PREVIEW},
@@ -177,9 +178,10 @@ class LiveData(EventGridProviderBase):
         user_object_ids: Optional[List[str]] = None,
         subscriber_object_ids: Optional[List[str]] = None,
         skip_role_assignments: Optional[bool] = None,
+        confirm_yes: Optional[bool] = None,
         no_progress: Optional[bool] = None,
         **kwargs,
-    ) -> Dict:
+    ) -> Optional[Dict]:
         """Enable Live Data infrastructure for an IoT Operations instance.
 
         Converges Event Grid, AIO, and ADR namespace resources plus role assignments.
@@ -226,6 +228,11 @@ class LiveData(EventGridProviderBase):
                 else:
                     display.update_step("Analyzing", "UAMI resolution", StepState.SKIPPED, "not needed")
 
+        if not confirm_yes:
+            self._log_enable_summary(name, eg_ctx, skip_role_assignments)
+        if not should_continue_prompt(confirm_yes=confirm_yes, context="Live Data enablement"):
+            return None
+
         adr_ns_ref = instance.get("properties", {}).get("adrNamespaceRef", {}).get("resourceId", "")
         adr_ns_display = parse_resource_id_dict(adr_ns_ref).get("name", "") if adr_ns_ref else ""
 
@@ -235,21 +242,28 @@ class LiveData(EventGridProviderBase):
         cat_roles = "Role Assignments"
 
         config_cats: Dict[str, List[str]] = {
-            cat_eg: ["Topic space"],
+            cat_eg: ["MQTT session limit", "Topic space"],
             cat_aio: ["Dataflow profile", "EG dataflow endpoint"],
             cat_adr: ["Outbound identity", "Observability endpoint"],
         }
         if not skip_role_assignments:
-            role_steps = ["Publisher (instance)", "Subscriber (namespace)"]
-            if resolved_user_object_ids:
-                role_steps.append("Reader (users)")
-            if resolved_subscriber_object_ids:
-                role_steps.append("Subscriber (additional principals)")
-            config_cats[cat_roles] = role_steps
+            config_cats[cat_roles] = ["Publisher (instance)", "Subscriber (namespace)"] + [
+                label for label, principals in (
+                    ("Reader (users)", resolved_user_object_ids),
+                    ("Subscriber (additional principals)", resolved_subscriber_object_ids),
+                ) if principals
+            ]
 
         with WorkflowDisplay(
             "Live Data Enablement", config_cats, transient=False, no_progress=no_progress,
         ) as display:
+            with display.step_scope(cat_eg, "MQTT session limit"):
+                self._ensure_session_limit(eg_ctx, **kwargs)
+                display.update_step(
+                    cat_eg, "MQTT session limit", StepState.COMPLETE,
+                    f"at least {LIVE_DATA_MIN_CLIENT_SESSIONS} sessions per identity",
+                )
+
             with display.step_scope(cat_eg, "Topic space"):
                 topic_space_result = self._setup_topic_space(
                     eg_ctx=eg_ctx,
@@ -404,6 +418,65 @@ class LiveData(EventGridProviderBase):
             result["roleAssignments"] = role_assignments_result
 
         return result
+
+    def _log_enable_summary(
+        self,
+        instance_name: str,
+        eg_ctx: EgNamespaceContext,
+        skip_role_assignments: Optional[bool],
+    ) -> None:
+        permissions = (
+            " Role assignments are skipped (--skip-ra); existing permissions are unchanged."
+            if skip_role_assignments else
+            " It grants managed identities permission to publish and subscribe in the "
+            f'"{eg_ctx.namespace_name}" Event Grid namespace.'
+        )
+        current_limit = eg_ctx.max_client_sessions_per_auth_name
+        limit_detail = (
+            f"It also increases the namespace's per-identity MQTT session limit from "
+            f"{current_limit} to {LIVE_DATA_MIN_CLIENT_SESSIONS}."
+            if current_limit < LIVE_DATA_MIN_CLIENT_SESSIONS else
+            f"The namespace's per-identity MQTT session limit is already {current_limit} "
+            "and will be preserved."
+        )
+        console.print(
+            f'Authorized users will be able to view live data from "{instance_name}" '
+            "in the operations experience and VS Code.\n\n"
+            f"This command creates dedicated live data resources.{permissions} "
+            f"{limit_detail} This limit applies to all identities in the namespace, "
+            "including those used by other applications.\n"
+            f"Event Grid namespace: {eg_ctx.resource_id}\n\n"
+            "Viewing live data sends selected data through Azure Event Grid, "
+            "uses cluster resources, and may increase Azure spend.\n",
+            markup=False,
+        )
+
+    def _ensure_session_limit(self, eg_ctx: EgNamespaceContext, **kwargs) -> None:
+        if eg_ctx.max_client_sessions_per_auth_name >= LIVE_DATA_MIN_CLIENT_SESSIONS:
+            return
+        try:
+            poller = self.eventgrid_mgmt_client.namespaces.begin_update(
+                resource_group_name=eg_ctx.resource_group_name,
+                namespace_name=eg_ctx.namespace_name,
+                namespace_update_parameters={
+                    "properties": {
+                        "topicSpacesConfiguration": {
+                            "maximumClientSessionsPerAuthenticationName": LIVE_DATA_MIN_CLIENT_SESSIONS,
+                        },
+                    },
+                },
+            )
+            wait_for_terminal_state(poller, **kwargs)
+        except AzureError as exc:
+            raise ValidationError(
+                f"Could not increase the per-identity MQTT session limit for Event Grid namespace "
+                f"'{eg_ctx.resource_id}' to {LIVE_DATA_MIN_CLIENT_SESSIONS}. "
+                "Ask an administrator with Microsoft.EventGrid/namespaces/write permission to run:\n"
+                f'az resource update --ids "{eg_ctx.resource_id}" --set '
+                "properties.topicSpacesConfiguration.maximumClientSessionsPerAuthenticationName="
+                f"{LIVE_DATA_MIN_CLIENT_SESSIONS}\n"
+                f"Then re-run live-data enable. Error: {exc}"
+            ) from exc
 
     @staticmethod
     def _format_retained_subscriber_detail(subscribers: Dict) -> str:
@@ -964,8 +1037,21 @@ class LiveData(EventGridProviderBase):
                 ts_exists=ts_exists,
                 eg_ctx=eg_ctx,
             )
+            console.print(
+                f'Users will no longer be able to view live data from "{name}" '
+                "in the operations experience or VS Code. Active live data sessions "
+                "will stop receiving data.\n\n"
+                "This command deletes the instance's dedicated live data resources, "
+                "including session dataflow graphs, and removes permissions scoped to "
+                "its Event Grid topic space. Assets, devices, other data flows, shared "
+                "namespaces, and namespace-scoped permissions are preserved. Other "
+                "instances' live data configuration remains unchanged. The Event Grid "
+                "per-identity MQTT session limit is not reduced.\n\n"
+                'You can set up live data again with "az iot ops live-data enable".\n',
+                markup=False,
+            )
 
-        if not should_continue_prompt(confirm_yes=confirm_yes):
+        if not should_continue_prompt(confirm_yes=confirm_yes, context="Live Data disablement"):
             return
 
         self._execute_disable_teardown(

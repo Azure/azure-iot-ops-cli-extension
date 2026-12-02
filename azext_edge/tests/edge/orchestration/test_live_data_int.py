@@ -165,7 +165,7 @@ def _ensure_eg_namespace(request, settings, resource_group: str, location: str) 
     run("az extension add --upgrade -n eventgrid -y")
     run(
         f"az eventgrid namespace create -n {created_eg_name} -g {resource_group} -l {location} "
-        '--topic-spaces-configuration \'{"state":"Enabled","maximumClientSessionsPerAuthenticationName":8}\' '
+        '--topic-spaces-configuration \'{"state":"Enabled"}\' '
         '--sku \'{"name":"Standard","capacity":1}\''
     )
     return run(f"az eventgrid namespace show -n {created_eg_name} -g {resource_group}")["id"]
@@ -294,13 +294,22 @@ def test_live_data_lifecycle(request, live_data_setup, auth_mode: str) -> None:
     common = f"-i {instance_name} -g {resource_group}"
 
     mi_id = request.getfixturevalue("user_assigned_mi") if auth_mode == "userAssigned" else None
-    enable_command = f'az iot ops live-data enable {common} --eg-resource-id "{eg_resource_id}"'
+    enable_command = f'az iot ops live-data enable {common} --eg-resource-id "{eg_resource_id}" --yes'
     if mi_id:
         enable_command += f' --mi-user-assigned "{mi_id}"'
 
     # --- Baseline ---
     before = run(f"az iot ops live-data show {common}")
     assert before["enabled"] is False, "expected a clean baseline, live-data reported enabled"
+    namespace_url = f"{eg_resource_id}?api-version={DEFAULT_EVENTGRID_MGMT_API_VERSION.value}"
+    namespace_before = run(f'az rest --method get --url "{namespace_url}"')
+    topic_spaces_before = namespace_before["properties"]["topicSpacesConfiguration"]
+    expected_topic_spaces = {
+        **topic_spaces_before,
+        "maximumClientSessionsPerAuthenticationName": max(
+            topic_spaces_before.get("maximumClientSessionsPerAuthenticationName", 1), 10,
+        ),
+    }
 
     def _ensure_disabled() -> None:
         try:
@@ -312,6 +321,8 @@ def test_live_data_lifecycle(request, live_data_setup, auth_mode: str) -> None:
 
     # --- Enable ---
     enable_result = run(enable_command)
+    namespace_after = run(f'az rest --method get --url "{namespace_url}"')
+    assert namespace_after["properties"]["topicSpacesConfiguration"] == expected_topic_spaces
     topic_space_name = enable_result["eventGrid"]["topicSpace"]["name"]
     assert topic_space_name
     assert enable_result["instance"]["dataflowProfile"]["name"]
@@ -349,6 +360,8 @@ def test_live_data_lifecycle(request, live_data_setup, auth_mode: str) -> None:
     # --- Enable is idempotent ---
     run(enable_command)
     _assert_sub_resources_exist(run(f"az iot ops live-data show {common}"))
+    namespace_after = run(f'az rest --method get --url "{namespace_url}"')
+    assert namespace_after["properties"]["topicSpacesConfiguration"] == expected_topic_spaces
 
     # --- Disable tears down every sub-resource ---
     run(f"az iot ops live-data disable {common} -y")
@@ -363,6 +376,8 @@ def test_live_data_lifecycle(request, live_data_setup, auth_mode: str) -> None:
     assert after_disable["deviceRegistryNamespace"]["observabilityEndpoint"] is None
     assert after_disable["eventGrid"] is None
     assert topic_space_name not in _list_topic_space_names(eg_resource_id)
+    namespace_after = run(f'az rest --method get --url "{namespace_url}"')
+    assert namespace_after["properties"]["topicSpacesConfiguration"] == expected_topic_spaces
 
     # --- Disable is idempotent ---
     run(f"az iot ops live-data disable {common} -y")
@@ -389,7 +404,7 @@ def test_live_data_ra_scope_topic_space(request, live_data_setup) -> None:
     request.addfinalizer(_ensure_disabled)
 
     enable_result = run(
-        f'az iot ops live-data enable {common} --eg-resource-id "{eg_resource_id}" --ra-scope topic-space'
+        f'az iot ops live-data enable {common} --eg-resource-id "{eg_resource_id}" --ra-scope topic-space --yes'
     )
     assert enable_result["roleAssignmentScope"] == "topic-space"
     topic_space_name = enable_result["eventGrid"]["topicSpace"]["name"]
@@ -432,7 +447,7 @@ def test_live_data_user_reader_assignment(request, live_data_setup, settings) ->
     common = f"-i {instance_name} -g {resource_group}"
     enable_command = (
         f'az iot ops live-data enable {common} --eg-resource-id "{eg_resource_id}" '
-        f'--user-object-ids "{user_object_id}"'
+        f'--user-object-ids "{user_object_id}" --yes'
     )
     cleanup = {"assignmentId": "", "created": False}
 
@@ -513,7 +528,7 @@ def test_live_data_subscriber_assignments(request, live_data_setup, settings, ra
     common = f"-i {instance_name} -g {resource_group}"
     enable_command = [
         "az", "iot", "ops", "live-data", "enable", "-i", instance_name, "-g", resource_group,
-        "--eg-resource-id", live_data_setup["egResourceId"], "--ra-scope", ra_scope, "--no-progress",
+        "--eg-resource-id", live_data_setup["egResourceId"], "--ra-scope", ra_scope, "--no-progress", "--yes",
     ]
     created_assignments = []
 
