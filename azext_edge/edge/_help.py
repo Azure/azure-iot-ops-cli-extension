@@ -2363,30 +2363,26 @@ def load_iotops_help():
             actions on assets through Event Grid MQTT broker integration.
 
             The operation configures resources across three domains:
-            - Event Grid Namespace: separate request/response topic spaces and optional registered-client bindings.
+            - Event Grid Namespace: topic space, topic templates, and optional registered-client permission bindings.
             - Device Registry Namespace: managed identity enablement and management endpoint config.
             - IoT Operations Instance: EG dataflow endpoint, dataflow graph, and response dataflow.
 
-            The command is idempotent. Existing dataflows are skipped; permission bindings are reconciled.
+            The command is idempotent. Existing dataflows are skipped. Permission bindings are reconciled.
             On partial failure, re-run the command to reach the desired state.
 
             No registered MQTT client access is added by default. Re-running enable removes legacy
-            '$all' bindings created by this command. Existing explicit client-group grants are retained
-            but narrowed to publishing requests and subscribing to responses. Use --eg-client-group
-            to explicitly grant that access to a group. '$all' is not allowed.
+            '$all' bindings created by this command and preserves existing explicit client-group grants.
+            Use --eg-client-group to explicitly grant a group access to this instance's management-action
+            topics. '$all' is not allowed. Other permission bindings and RBAC assignments are not removed.
 
-            ADR receives Publisher on requests and Subscriber on responses; the Dataflows identity
-            receives Subscriber on requests and Publisher on responses. All four grants use topic-space
-            scope. These identities must differ. The former combined topic space is narrowed to requests.
-
-            Existing broad built-in grants for these identities block enablement, including with --skip-ra.
-            --remove-legacy-roles explicitly permits deleting the two built-in data roles at this exact
-            EG namespace scope. They may be shared by other instances or live data; review before opting in.
-            Inherited or wrong-direction topic grants need manual repair. Custom-role overrides are rejected;
-            configure directional custom roles manually and use --skip-ra. Skipping role creation still
-            checks built-in conflicts but does not validate custom-role contents or group-inherited access.
-            Other permission bindings and RBAC grants are not removed. Role propagation may delay connectivity;
-            command completion does not verify the graph's MQTT subscription or effective permissions.
+            By default, role assignments (Event Grid TopicSpaces Publisher and Subscriber) are created
+            for both the ADR namespace MI and the dataflow authentication identity (AIO extension MI
+            or the specified user-assigned MI) against the EG namespace before creating the
+            EG dataflow endpoint and dataflows. Role propagation may still delay connectivity.
+            Command completion does not verify the request graph's MQTT subscription.
+            Use --skip-ra to skip role assignment creation, or --adr-role-ids / --ops-role-ids to
+            provide custom role Ids. When skipping role assignments, ensure the identities already
+            have the required access.
 
         examples:
         - name: Enable management actions for an instance using system managed identity.
@@ -2413,8 +2409,7 @@ def load_iotops_help():
             the dataflow graph, response dataflow, EG dataflow endpoint, EG topic space,
             permission bindings, and the ADR namespace management endpoint entry.
 
-            Both topic spaces are deleted, ending access to their topics. Other role assignments
-            are retained because they may be shared with other resources.
+            Role assignments are not removed as they may be shared with other resources.
 
             The Event Grid namespace is discovered from the ADR namespace management
             endpoint config. If the management endpoint entry has already been removed,
@@ -2444,8 +2439,6 @@ def load_iotops_help():
 
             Registered-client permission bindings are optional and are not required for enabled=True.
             Managed identities use RBAC. Legacy '$all' bindings produce a warning to re-run enable.
-            topicSpace describes requests and topicSpace.response describes responses. Both must match
-            the instance topic templates for enabled=True. This reports configuration, not effective RBAC.
 
         examples:
         - name: Show management actions configuration for an instance.

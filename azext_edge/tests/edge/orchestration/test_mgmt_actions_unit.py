@@ -220,8 +220,6 @@ def _build_permission_binding_response(
     topic_space_name: str,
     client_group_name: str = MQTT_CLIENT_GROUP,
 ) -> dict:
-    if permission == "Subscriber" and client_group_name != "$all":
-        topic_space_name = topic_space_name.replace("mgmt-actions-ops-", "mgmt-actions-replies-", 1)
     return {
         "id": f"/fake/path/permissionBindings/{binding_name}",
         "name": binding_name,
@@ -595,12 +593,6 @@ class TestSetupEgTopicSpace:
             json=ts_response,
             status=200,
         )
-        response_name = get_mgmt_actions_resource_name("replies", instance_rid)
-        for method, status in ((responses.GET, 404), (responses.PUT, 200)):
-            mocked_responses.add(
-                method, _build_eg_endpoint(ns_name, rg, sub_resource=f"/topicSpaces/{response_name}"),
-                json=_build_topic_space_response(response_name, [expected_templates[1]]), status=status,
-            )
 
         provider = MgmtActions(cmd=mocked_cmd)
         result = provider._setup_eg_topic_space(
@@ -611,17 +603,17 @@ class TestSetupEgTopicSpace:
         )
 
         assert result["name"] == ts_name
-        assert result["topicTemplates"] == expected_templates[:1]
-        assert result["response"]["topicTemplates"] == expected_templates[1:]
+        assert result["topicTemplates"] == expected_templates
         assert result["scopeId"] == instance_name
-        assert len(mocked_responses.calls) == 4
+        assert len(mocked_responses.calls) == 2
 
         # Verify the PUT payload
         put_body = json.loads(mocked_responses.calls[1].request.body)
-        assert put_body["properties"]["topicTemplates"] == expected_templates[:1]
+        assert put_body["properties"]["topicTemplates"] == expected_templates
+        assert instance_name in put_body["properties"]["description"]
 
     def test_existing_topic_space(self, mocked_cmd, mocked_responses: responses):
-        """Matching request and response spaces need no PUT."""
+        """When topic space already exists, returns status 'Exists' without PUT."""
         ns_name = generate_random_string()
         rg = generate_random_string()
         instance_name = generate_random_string()
@@ -632,17 +624,12 @@ class TestSetupEgTopicSpace:
         expected_templates = _get_expected_topic_templates(instance_name)
 
         # GET returns 200 (already exists)
-        ts_response = _build_topic_space_response(ts_name, expected_templates[:1])
+        ts_response = _build_topic_space_response(ts_name, expected_templates)
         mocked_responses.add(
             method=responses.GET,
             url=_build_eg_endpoint(ns_name, rg, sub_resource=f"/topicSpaces/{ts_name}"),
             json=ts_response,
             status=200,
-        )
-        response_name = get_mgmt_actions_resource_name("replies", instance_rid)
-        mocked_responses.add(
-            responses.GET, _build_eg_endpoint(ns_name, rg, sub_resource=f"/topicSpaces/{response_name}"),
-            json=_build_topic_space_response(response_name, expected_templates[1:]),
         )
 
         provider = MgmtActions(cmd=mocked_cmd)
@@ -654,10 +641,10 @@ class TestSetupEgTopicSpace:
         )
 
         assert result["name"] == ts_name
-        assert result["topicTemplates"] == expected_templates[:1]
+        assert result["topicTemplates"] == expected_templates
         assert result["scopeId"] == instance_name
-        # Both GETs, no PUT.
-        assert len(mocked_responses.calls) == 2
+        # Only the GET call, no PUT
+        assert len(mocked_responses.calls) == 1
 
     def test_topic_templates_use_instance_name_as_scope(self, mocked_cmd):
         """Topic templates substitute scope_id with the instance name."""
@@ -665,41 +652,6 @@ class TestSetupEgTopicSpace:
         templates = _get_expected_topic_templates(instance_name)
         assert templates[0] == f"actions/requests/{instance_name}/#"
         assert templates[1] == f"actions/responses/{instance_name}/#"
-
-    def test_legacy_combined_space_is_narrowed_and_second_enable_is_idempotent(
-        self, mocked_cmd, mocked_responses: responses,
-    ):
-        f = _make_base_fixtures()
-        ctx = _make_eg_ctx()
-        templates = _get_expected_topic_templates(f["instance_name"])
-        request_name = f["ts_name"]
-        response_name = get_mgmt_actions_resource_name("replies", f["instance_rid"])
-        for name, old, desired in ((request_name, templates, templates[:1]), (response_name, None, templates[1:])):
-            url = _build_eg_endpoint(ctx.namespace_name, ctx.resource_group_name, sub_resource=f"/topicSpaces/{name}")
-            mocked_responses.add(
-                responses.GET, url,
-                json=_build_topic_space_response(name, old) if old else {"error": {"code": "ResourceNotFound"}},
-                status=200 if old else 404,
-            )
-            mocked_responses.add(responses.PUT, url, json=_build_topic_space_response(name, desired))
-            mocked_responses.add(responses.GET, url, json=_build_topic_space_response(name, desired))
-
-        provider = MgmtActions(cmd=mocked_cmd)
-        first = provider._setup_eg_topic_space(
-            ctx, f["instance_name"], f["instance_rid"], wait_sec=0,
-        )
-        second = provider._setup_eg_topic_space(
-            ctx, f["instance_name"], f["instance_rid"], wait_sec=0,
-        )
-
-        assert first["exists"] is False
-        assert second["exists"] is True
-        assert second["topicTemplates"] == templates[:1]
-        assert second["response"]["topicTemplates"] == templates[1:]
-        puts = [
-            json.loads(call.request.body) for call in mocked_responses.calls if call.request.method == responses.PUT
-        ]
-        assert [put["properties"]["topicTemplates"] for put in puts] == [templates[:1], templates[1:]]
 
 
 # ---------------------------------------------------------------------------
@@ -771,7 +723,7 @@ class TestSetupEgPermissionBindings:
         # Verify subscriber PUT payload
         sub_body = json.loads(mocked_responses.calls[3].request.body)
         assert sub_body["properties"]["permission"] == "Subscriber"
-        assert sub_body["properties"]["topicSpaceName"] == ts_name.replace("mgmt-actions-ops-", "mgmt-actions-replies-")
+        assert sub_body["properties"]["topicSpaceName"] == ts_name
 
     def test_both_bindings_exist(self, mocked_cmd, mocked_responses: responses):
         """When both bindings exist, returns status 'Exists' without any PUTs."""
@@ -979,10 +931,7 @@ class TestSetupEgPermissionBindings:
             if call.request.method == responses.PUT:
                 properties = json.loads(call.request.body)["properties"]
                 assert properties["clientGroupName"] == MQTT_CLIENT_GROUP
-                expected_space = f["ts_name"] if properties["permission"] == "Publisher" else f["ts_name"].replace(
-                    "mgmt-actions-ops-", "mgmt-actions-replies-",
-                )
-                assert properties["topicSpaceName"] == expected_space
+                assert properties["topicSpaceName"] == f["ts_name"]
         assert result["publisher"]["clientGroup"] == MQTT_CLIENT_GROUP
         assert result["subscriber"]["clientGroup"] == MQTT_CLIENT_GROUP
 
@@ -1004,43 +953,6 @@ class TestSetupEgPermissionBindings:
             MgmtActions(cmd=mocked_cmd)._setup_eg_permission_bindings(
                 eg_ctx=eg_ctx, instance_resource_id=f["instance_rid"], topic_space_name=f["ts_name"], wait_sec=0,
             )
-
-    def test_preserved_client_group_subscription_moves_to_response_space(self, mocked_cmd, mocked_responses: responses):
-        f = _make_base_fixtures()
-        ctx = _make_eg_ctx()
-        for purpose, permission in (("pub", "Publisher"), ("sub", "Subscriber")):
-            name = f[f"{purpose}_name"]
-            resource = _build_permission_binding_response(name, permission, f["ts_name"])
-            resource["properties"]["topicSpaceName"] = f["ts_name"]  # Legacy combined space.
-            mocked_responses.add(
-                responses.GET,
-                _build_eg_endpoint(
-                    ctx.namespace_name, ctx.resource_group_name, sub_resource=f"/permissionBindings/{name}",
-                ),
-                json=resource,
-            )
-        sub_url = _build_eg_endpoint(
-            ctx.namespace_name, ctx.resource_group_name, sub_resource=f"/permissionBindings/{f['sub_name']}",
-        )
-        mocked_responses.add(
-            responses.PUT, sub_url,
-            json=_build_permission_binding_response(f["sub_name"], "Subscriber", f["ts_name"]),
-        )
-
-        result = MgmtActions(cmd=mocked_cmd)._setup_eg_permission_bindings(
-            ctx, f["instance_rid"], f["ts_name"], wait_sec=0,
-        )
-
-        puts = [call for call in mocked_responses.calls if call.request.method == responses.PUT]
-        assert len(puts) == 1
-        assert json.loads(puts[0].request.body)["properties"] == {
-            "clientGroupName": MQTT_CLIENT_GROUP,
-            "permission": "Subscriber",
-            "topicSpaceName": get_mgmt_actions_resource_name("replies", f["instance_rid"]),
-            "description": f"Management actions subscriber binding for topic space '{f['ts_name']}'.",
-        }
-        assert result["subscriber"]["clientGroup"] == MQTT_CLIENT_GROUP
-        assert result["updated"] is True
 
 
 # ---------------------------------------------------------------------------
@@ -2686,7 +2598,7 @@ class TestSetupRoleAssignments:
     """Tests for MgmtActions._setup_role_assignments()."""
 
     def test_assigns_default_roles_both_principals(self, mocked_cmd, mocker):
-        """The two identities receive opposite directions on the instance topic spaces."""
+        """Both identity principals get Publisher + Subscriber roles using defaults."""
         mock_pm = mocker.patch(
             "azext_edge.edge.providers.orchestration.mgmt_actions.PermissionManager"
         ).return_value
@@ -2701,7 +2613,6 @@ class TestSetupRoleAssignments:
             eg_ctx=eg_ctx,
             adr_principal_id=adr_pid,
             dataflow_auth_principal_id=df_pid,
-            instance_resource_id="instance-id",
         )
 
         assert set(result.keys()) == {"adrNamespace", "dataflowIdentity"}
@@ -2714,26 +2625,15 @@ class TestSetupRoleAssignments:
 
         assert result["dataflowIdentity"]["principalId"] == df_pid
         assert result["dataflowIdentity"]["roles"] == [
-            EG_TOPICSPACES_SUBSCRIBER_ROLE_ID,
             EG_TOPICSPACES_PUBLISHER_ROLE_ID,
+            EG_TOPICSPACES_SUBSCRIBER_ROLE_ID,
         ]
 
         # 2 principals × 2 roles = 4 apply_role_assignment calls
         assert mock_pm.apply_role_assignment.call_count == 4
-        request = get_mgmt_actions_resource_name("ops", "instance-id")
-        response = get_mgmt_actions_resource_name("replies", "instance-id")
-        assert [
-            (call.kwargs["principal_id"], call.kwargs["scope"], call.kwargs["role_def_id"].rsplit("/", 1)[-1])
-            for call in mock_pm.apply_role_assignment.call_args_list
-        ] == [
-            (adr_pid, f"{eg_ctx.resource_id}/topicSpaces/{request}", EG_TOPICSPACES_PUBLISHER_ROLE_ID),
-            (adr_pid, f"{eg_ctx.resource_id}/topicSpaces/{response}", EG_TOPICSPACES_SUBSCRIBER_ROLE_ID),
-            (df_pid, f"{eg_ctx.resource_id}/topicSpaces/{request}", EG_TOPICSPACES_SUBSCRIBER_ROLE_ID),
-            (df_pid, f"{eg_ctx.resource_id}/topicSpaces/{response}", EG_TOPICSPACES_PUBLISHER_ROLE_ID),
-        ]
 
     def test_custom_role_ids(self, mocked_cmd, mocker):
-        """Arbitrary role lists cannot specify directional access and are rejected."""
+        """Custom role IDs override defaults for each identity principal."""
         mock_pm = mocker.patch(
             "azext_edge.edge.providers.orchestration.mgmt_actions.PermissionManager"
         ).return_value
@@ -2746,16 +2646,18 @@ class TestSetupRoleAssignments:
         custom_ops_roles = ["custom-role-ops-1", "custom-role-ops-2", "custom-role-ops-3"]
 
         provider = MgmtActions(cmd=mocked_cmd)
-        with pytest.raises(InvalidArgumentValueError, match="custom roles manually"):
-            provider._setup_role_assignments(
-                eg_ctx=eg_ctx,
-                adr_principal_id=adr_pid,
-                dataflow_auth_principal_id=df_pid,
-                instance_resource_id="instance-id",
-                adr_role_ids=custom_adr_roles,
-                ops_role_ids=custom_ops_roles,
-            )
-        mock_pm.apply_role_assignment.assert_not_called()
+        result = provider._setup_role_assignments(
+            eg_ctx=eg_ctx,
+            adr_principal_id=adr_pid,
+            dataflow_auth_principal_id=df_pid,
+            adr_role_ids=custom_adr_roles,
+            ops_role_ids=custom_ops_roles,
+        )
+
+        assert result["adrNamespace"]["roles"] == custom_adr_roles
+        assert result["dataflowIdentity"]["roles"] == custom_ops_roles
+        # 1 + 3 = 4 apply_role_assignment calls
+        assert mock_pm.apply_role_assignment.call_count == 4
 
     def test_role_def_id_uses_eg_subscription(self, mocked_cmd, mocker):
         """Role definition IDs are scoped to the EG namespace subscription."""
@@ -2780,7 +2682,6 @@ class TestSetupRoleAssignments:
             eg_ctx=eg_ctx,
             adr_principal_id="adr-pid",
             dataflow_auth_principal_id="df-pid",
-            instance_resource_id="instance-id",
         )
 
         # Check that the first call used a role_def_id scoped to the EG subscription
@@ -2812,7 +2713,6 @@ class TestSetupRoleAssignments:
             eg_ctx=eg_ctx,
             adr_principal_id="adr-pid",
             dataflow_auth_principal_id="df-pid",
-            instance_resource_id="instance-id",
         )
 
         # PermissionManager should be constructed twice:
@@ -2838,11 +2738,10 @@ class TestSetupRoleAssignments:
                 eg_ctx=eg_ctx,
                 adr_principal_id="adr-pid",
                 dataflow_auth_principal_id="df-pid",
-                instance_resource_id="instance-id",
             )
 
     def test_same_principal_both_identities(self, mocked_cmd, mocker):
-        """Sharing one identity would combine both directions, so it is rejected."""
+        """When both identity principals share the same ID, roles are still assigned independently."""
         mock_pm = mocker.patch(
             "azext_edge.edge.providers.orchestration.mgmt_actions.PermissionManager"
         ).return_value
@@ -2851,137 +2750,16 @@ class TestSetupRoleAssignments:
         same_pid = "shared-principal-id"
 
         provider = MgmtActions(cmd=mocked_cmd)
-        with pytest.raises(ValidationError, match="different identities"):
-            provider._setup_role_assignments(
-                eg_ctx=_make_eg_ctx(),
-                adr_principal_id=same_pid,
-                dataflow_auth_principal_id=same_pid,
-                instance_resource_id="instance-id",
-            )
-        mock_pm.apply_role_assignment.assert_not_called()
-
-
-class TestDirectionalRoleMigration:
-    """Broader grants must not silently override the topic-scoped assignments."""
-
-    @staticmethod
-    def _assignment(ctx, name, principal="adr-pid", scope=None, role=EG_TOPICSPACES_PUBLISHER_ROLE_ID):
-        return {
-            "id": f"{ctx.resource_id}/providers/Microsoft.Authorization/roleAssignments/{name}",
-            "properties": {
-                "scope": scope or ctx.resource_id,
-                "principalId": principal,
-                "roleDefinitionId": ROLE_DEF_FORMAT_STR.format(subscription_id=ctx.subscription_id, role_id=role),
-            },
-        }
-
-    def _setup(self, mocked_cmd, mocker, assignments):
-        manager = mocker.patch(
-            "azext_edge.edge.providers.orchestration.mgmt_actions.PermissionManager",
-        ).return_value
-
-        def list_roles(scope, filter):
-            assert filter == "atScope()"
-            return [
-                assignment for assignment in assignments
-                if scope.lower() == assignment["properties"]["scope"].lower()
-                or scope.lower().startswith(assignment["properties"]["scope"].lower().rstrip("/") + "/")
-            ]
-
-        manager.authz_client.role_assignments.list_for_scope.side_effect = list_roles
-        manager.delete_role_assignment.side_effect = lambda assignment_id: assignments.remove(
-            next(item for item in assignments if item["id"] == assignment_id)
-        )
-        return MgmtActions(cmd=mocked_cmd), manager
-
-    @pytest.mark.parametrize("skip", [False, True])
-    def test_broad_roles_block_enable_even_when_role_creation_is_skipped(self, mocked_cmd, mocker, skip):
-        ctx = _make_eg_ctx()
-        assignments = [self._assignment(ctx, "legacy")]
-        provider, manager = self._setup(mocked_cmd, mocker, assignments)
-
-        with pytest.raises(ValidationError, match="override topic isolation"):
-            provider._setup_role_assignments(
-                ctx, "adr-pid", "df-pid", "instance-id", skip_role_assignments=skip,
-            )
-
-        manager.delete_role_assignment.assert_not_called()
-        manager.apply_role_assignment.assert_not_called()
-
-    def test_explicit_migration_removes_only_selected_namespace_builtin_grants(self, mocked_cmd, mocker):
-        ctx = _make_eg_ctx()
-        legacy = self._assignment(ctx, "legacy")
-        unrelated = [
-            self._assignment(ctx, "other-principal", principal="unrelated"),
-            self._assignment(ctx, "custom-role", role="custom-role"),
-            self._assignment(ctx, "other-instance", scope=f"{ctx.resource_id}/topicSpaces/other-instance"),
-        ]
-        assignments = [legacy, *unrelated]
-        provider, manager = self._setup(mocked_cmd, mocker, assignments)
-
-        for _ in range(2):
-            result = provider._setup_role_assignments(
-                ctx, "adr-pid", "df-pid", "instance-id", remove_legacy_roles=True,
-            )
-            assert all("/topicSpaces/" in grant["scope"] for grant in result["adrNamespace"]["scopes"])
-
-        manager.delete_role_assignment.assert_called_once_with(legacy["id"])
-        assert assignments == unrelated
-        assert manager.apply_role_assignment.call_count == 8
-
-    @pytest.mark.parametrize("location", ["inherited", "wrong-direction"])
-    def test_migration_refuses_other_scopes_without_partial_deletion(self, mocked_cmd, mocker, location):
-        ctx = _make_eg_ctx()
-        scope = (
-            ctx.resource_id.split("/providers/")[0]
-            if location == "inherited"
-            else f"{ctx.resource_id}/topicSpaces/{get_mgmt_actions_resource_name('ops', 'instance-id')}"
-        )
-        assignments = [
-            self._assignment(ctx, "namespace-legacy"),
-            self._assignment(ctx, "blocked", principal="df-pid", scope=scope),
-        ]
-        provider, manager = self._setup(mocked_cmd, mocker, assignments)
-
-        with pytest.raises(ValidationError, match="manual repair"):
-            provider._setup_role_assignments(ctx, "adr-pid", "df-pid", "instance-id", remove_legacy_roles=True)
-
-        manager.delete_role_assignment.assert_not_called()
-        manager.apply_role_assignment.assert_not_called()
-
-    def test_skipped_role_creation_still_checks_grants(self, mocked_cmd, mocker):
-        provider, manager = self._setup(mocked_cmd, mocker, [])
-
         result = provider._setup_role_assignments(
-            _make_eg_ctx(), "adr-pid", "df-pid", "instance-id", skip_role_assignments=True,
+            eg_ctx=_make_eg_ctx(),
+            adr_principal_id=same_pid,
+            dataflow_auth_principal_id=same_pid,
         )
 
-        assert result is None
-        assert manager.authz_client.role_assignments.list_for_scope.call_count == 3
-        manager.apply_role_assignment.assert_not_called()
-
-    def test_migration_delete_failure_is_not_ignored(self, mocked_cmd, mocker):
-        ctx = _make_eg_ctx()
-        provider, manager = self._setup(mocked_cmd, mocker, [self._assignment(ctx, "legacy")])
-        manager.delete_role_assignment.side_effect = HttpResponseError(message="Denied deletion")
-
-        with pytest.raises(HttpResponseError, match="Denied deletion"):
-            provider._setup_role_assignments(ctx, "adr-pid", "df-pid", "instance-id", remove_legacy_roles=True)
-
-        assert manager.apply_role_assignment.call_count == 4
-
-    def test_creation_failure_preserves_legacy_access(self, mocked_cmd, mocker):
-        ctx = _make_eg_ctx()
-        legacy = self._assignment(ctx, "legacy")
-        assignments = [legacy]
-        provider, manager = self._setup(mocked_cmd, mocker, assignments)
-        manager.apply_role_assignment.side_effect = HttpResponseError(message="Denied creation")
-
-        with pytest.raises(ValidationError, match="Denied creation"):
-            provider._setup_role_assignments(ctx, "adr-pid", "df-pid", "instance-id", remove_legacy_roles=True)
-
-        manager.delete_role_assignment.assert_not_called()
-        assert assignments == [legacy]
+        assert result["adrNamespace"]["principalId"] == same_pid
+        assert result["dataflowIdentity"]["principalId"] == same_pid
+        # Still 4 calls (idempotency handled by apply_role_assignment)
+        assert mock_pm.apply_role_assignment.call_count == 4
 
 
 # ---------------------------------------------------------------------------
@@ -3022,7 +2800,8 @@ class TestEnable:
     ) -> None:
         """Register HTTP mocks for an enable() call.
 
-        Registers the calls in the order enable() issues them:
+        Registers 14 calls (or 15 with mi_response) in the exact order
+        the enable() method issues them:
           Instance GET → EG namespace GET → (UAMI GET) → topic space → permission bindings
           → ADR namespace GET/PATCH → dataflow endpoint → dataflow graph → response dataflow.
         """
@@ -3069,13 +2848,6 @@ class TestEnable:
             json=_build_topic_space_response(ts_name, _get_expected_topic_templates(instance_name)),
             status=200,
         )
-        response_name = get_mgmt_actions_resource_name("replies", f["instance_rid"])
-        for method, status in ((responses.GET, 404), (responses.PUT, 200)):
-            mocked_responses.add(
-                method, _build_eg_endpoint(ns_name, rg, sub_resource=f"/topicSpaces/{response_name}"),
-                json=_build_topic_space_response(response_name, _get_expected_topic_templates(instance_name)[1:]),
-                status=status,
-            )
         # No registered-client grants by default: only probe for legacy bindings.
         for name in (pub_name, sub_name):
             mocked_responses.add(
@@ -3238,7 +3010,7 @@ class TestEnable:
         # -- Assert roleAssignments section --
         assert result["roleAssignments"] == mock_role_result
 
-        assert len(mocked_responses.calls) == 16
+        assert len(mocked_responses.calls) == 14
 
     @pytest.mark.parametrize("client_group", ["$all", "", "  ", " $all "])
     def test_invalid_client_group_fails_before_resource_changes(self, mocked_cmd, mocked_responses, client_group):
@@ -3332,7 +3104,7 @@ class TestEnable:
         resp_put_url = mocked_responses.calls[-1].request.url
         assert f"/dataflowProfiles/{custom_profile}/" in resp_put_url
 
-        assert len(mocked_responses.calls) == 16
+        assert len(mocked_responses.calls) == 14
 
     def test_user_assigned_mi(self, mocked_cmd, mocked_responses: responses, mocker):
         """enable() configures UserAssignedManagedIdentity auth when mi_user_assigned is provided."""
@@ -3371,7 +3143,7 @@ class TestEnable:
         assert uami_settings["tenantId"] == mi_tenant_id
         assert uami_settings["scope"] == f"{MGMT_ACTIONS_EG_AUDIENCE}/.default"
 
-        assert len(mocked_responses.calls) == 17
+        assert len(mocked_responses.calls) == 15
 
     @pytest.mark.parametrize("use_uami", [False, True], ids=["extension-mi", "uami"])
     def test_roles_assigned_before_dataflows(self, mocked_cmd, mocked_responses: responses, mocker, use_uami):
@@ -3444,8 +3216,8 @@ class TestEnable:
     def test_skip_role_assignments(self, mocked_cmd, mocked_responses: responses, mocker):
         """When skip_role_assignments=True, roleAssignments key is absent from result."""
         f = self._make_enable_fixtures()
-        mock_resolve = mocker.patch.object(MgmtActions, "_resolve_dataflow_auth_identity", return_value="df-pid")
-        mock_setup_ra = mocker.patch.object(MgmtActions, "_setup_role_assignments", return_value=None)
+        mock_resolve = mocker.patch.object(MgmtActions, "_resolve_dataflow_auth_identity")
+        mock_setup_ra = mocker.patch.object(MgmtActions, "_setup_role_assignments")
         self._register_enable_mocks(mocked_responses, f)
 
         provider = MgmtActions(cmd=mocked_cmd)
@@ -3461,11 +3233,11 @@ class TestEnable:
         assert "roleAssignments" not in result
         assert set(result.keys()) == {"instance", "eventGrid", "deviceRegistryNamespace"}
 
-        mock_resolve.assert_called_once()
-        mock_setup_ra.assert_called_once()
-        assert mock_setup_ra.call_args.kwargs["skip_role_assignments"] is True
+        # Verify identity resolution and role setup were NOT called
+        mock_resolve.assert_not_called()
+        mock_setup_ra.assert_not_called()
 
-        assert len(mocked_responses.calls) == 16
+        assert len(mocked_responses.calls) == 14
 
 
 # ---------------------------------------------------------------------------
@@ -3696,20 +3468,7 @@ class TestDisable:
                     subscription_id=f["eg_sub"],
                     sub_resource=f"/topicSpaces/{f['ts_name']}",
                 ),
-                json=_build_topic_space_response(
-                    f["ts_name"], _get_expected_topic_templates(f["instance_name"])[:1],
-                ) if not eg_not_found else {"error": {"code": "ResourceNotFound"}},
-                status=eg_probe_status,
-            )
-            response_name = get_mgmt_actions_resource_name("replies", f["instance_rid"])
-            mocked_responses.add(
-                responses.GET, _build_eg_endpoint(
-                    f["eg_ns_name"], f["eg_rg"], subscription_id=f["eg_sub"],
-                    sub_resource=f"/topicSpaces/{response_name}",
-                ),
-                json=_build_topic_space_response(
-                    response_name, _get_expected_topic_templates(f["instance_name"])[1:],
-                ) if not eg_not_found else {"error": {"code": "ResourceNotFound"}},
+                json={"name": f["ts_name"]} if not eg_not_found else {"error": {"code": "ResourceNotFound"}},
                 status=eg_probe_status,
             )
             mocked_responses.add(
@@ -3801,14 +3560,6 @@ class TestDisable:
         # 6. EG resource deletion (only if EG resources were found during discovery)
         # EG begin_delete accepts 200/202/204 and uses _stream=True; use 200 with json body.
         if f["mgmt_endpoints"] and not eg_not_found:
-            response_name = get_mgmt_actions_resource_name("replies", f["instance_rid"])
-            mocked_responses.add(
-                responses.DELETE, _build_eg_endpoint(
-                    f["eg_ns_name"], f["eg_rg"], subscription_id=f["eg_sub"],
-                    sub_resource=f"/topicSpaces/{response_name}",
-                ),
-                json={}, status=200,
-            )
             # Permission binding pub DELETE
             mocked_responses.add(
                 method=responses.DELETE,
@@ -3865,16 +3616,16 @@ class TestDisable:
         # instance GET + ADR GET + graph detect GET + ep detect GET +
         # EG ts GET + EG pub GET + EG sub GET +
         # resp DELETE + graph DELETE + ep DELETE +
-        # Both topic spaces are probed and deleted.
-        assert len(mocked_responses.calls) == 16
+        # pub DELETE + sub DELETE + ts DELETE + ADR PUT = 14
+        assert len(mocked_responses.calls) == 14
 
         # Verify full call sequence: discovery GETs → AIO DELETEs → EG DELETEs → ADR PUT
         call_methods = [c.request.method for c in mocked_responses.calls]
         assert call_methods == [
             "GET", "GET", "GET", "GET",     # instance, ADR, graph detect, ep detect
-            "GET", "GET", "GET", "GET",      # request/response spaces, pub/sub bindings
+            "GET", "GET", "GET",             # EG ts, pub, sub existence
             "DELETE", "DELETE", "DELETE",    # resp dataflow, graph, endpoint
-            "DELETE", "DELETE", "DELETE", "DELETE",  # bindings and both topic spaces
+            "DELETE", "DELETE", "DELETE",    # pub binding, sub binding, topic space
             "PUT",                           # ADR namespace update (full replace) — removed last
         ]
 
@@ -3890,8 +3641,7 @@ class TestDisable:
         assert f"/permissionBindings/{f['pub_name']}" in mut_paths[3]
         assert f"/permissionBindings/{f['sub_name']}" in mut_paths[4]
         assert f"/topicSpaces/{f['ts_name']}" in mut_paths[5]
-        assert f"/topicSpaces/{get_mgmt_actions_resource_name('replies', f['instance_rid'])}" in mut_paths[6]
-        assert f"/providers/{DEVICEREGISTRY_RP}/namespaces/{f['adr_ns_name']}" in mut_paths[7]
+        assert f"/providers/{DEVICEREGISTRY_RP}/namespaces/{f['adr_ns_name']}" in mut_paths[6]
 
     def test_confirmation_cancel(self, mocked_cmd, mocked_responses: responses, mocker):
         """Cancellation via should_continue_prompt stops all deletions."""
@@ -3946,16 +3696,8 @@ class TestDisable:
                 subscription_id=f["eg_sub"],
                 sub_resource=f"/topicSpaces/{f['ts_name']}",
             ),
-            json=_build_topic_space_response(f["ts_name"], _get_expected_topic_templates(f["instance_name"])[:1]),
+            json={"name": f["ts_name"]},
             status=200,
-        )
-        response_name = get_mgmt_actions_resource_name("replies", f["instance_rid"])
-        mocked_responses.add(
-            responses.GET, _build_eg_endpoint(
-                f["eg_ns_name"], f["eg_rg"], subscription_id=f["eg_sub"],
-                sub_resource=f"/topicSpaces/{response_name}",
-            ),
-            json=_build_topic_space_response(response_name, _get_expected_topic_templates(f["instance_name"])[1:]),
         )
         mocked_responses.add(
             method=responses.GET,
@@ -3982,8 +3724,8 @@ class TestDisable:
 
         mock_prompt.assert_called_once_with(confirm_yes=None)
         # instance GET + ADR GET + graph discovery GET + ep existence GET +
-        # EG request/response space GETs and pub/sub binding GETs.
-        assert len(mocked_responses.calls) == 8
+        # EG ts GET + EG pub GET + EG sub GET = 7
+        assert len(mocked_responses.calls) == 7
 
     def test_confirm_yes_flag(self, mocked_cmd, mocked_responses: responses, mocker):
         """confirm_yes=True is forwarded to should_continue_prompt."""
@@ -3994,28 +3736,7 @@ class TestDisable:
         self._call_disable(mocked_cmd, f, confirm_yes=True)
 
         mock_prompt.assert_called_once_with(confirm_yes=True)
-        assert len(mocked_responses.calls) == 16
-
-    def test_response_only_partial_setup_is_removed(self, mocked_cmd, mocked_responses: responses, mocker):
-        f = self._make_disable_fixtures()
-        mocker.patch(self.PROMPT_TARGET, return_value=True)
-        self._register_disable_mocks(mocked_responses, f)
-        request_url = _build_eg_endpoint(
-            f["eg_ns_name"], f["eg_rg"], subscription_id=f["eg_sub"],
-            sub_resource=f"/topicSpaces/{f['ts_name']}",
-        )
-        for method in (responses.GET, responses.DELETE):
-            mocked_responses.replace(
-                method, request_url, json={"error": {"code": "ResourceNotFound"}}, status=404,
-            )
-
-        self._call_disable(mocked_cmd, f)
-
-        response_name = get_mgmt_actions_resource_name("replies", f["instance_rid"])
-        assert any(
-            call.request.method == responses.DELETE and f"/topicSpaces/{response_name}?" in call.request.url
-            for call in mocked_responses.calls
-        )
+        assert len(mocked_responses.calls) == 14
 
     def test_aio_resources_not_found(self, mocked_cmd, mocked_responses: responses, mocker):
         """AIO resources already deleted (404) — continues to ADR and EG cleanup."""
@@ -4025,7 +3746,7 @@ class TestDisable:
 
         self._call_disable(mocked_cmd, f)
 
-        assert len(mocked_responses.calls) == 16
+        assert len(mocked_responses.calls) == 14
 
     def test_eg_resources_not_found(self, mocked_cmd, mocked_responses: responses, mocker):
         """EG resources not found during discovery — EG teardown skipped."""
@@ -4036,10 +3757,10 @@ class TestDisable:
         self._call_disable(mocked_cmd, f)
 
         # instance GET + ADR GET + graph detect + ep detect +
-        # EG request/response spaces and pub/sub bindings return 404;
-        # response dataflow, graph and endpoint are deleted before the ADR PUT.
+        # EG ts GET(404) + EG pub GET(404) + EG sub GET(404) +
+        # resp DELETE + graph DELETE + ep DELETE + ADR PUT = 11
         # No EG DELETEs since resources weren't found
-        assert len(mocked_responses.calls) == 12
+        assert len(mocked_responses.calls) == 11
 
     def test_no_adr_namespace_ref(self, mocked_cmd, mocked_responses: responses):
         """Instance missing adrNamespaceRef — returns early with no deletions."""
@@ -4093,7 +3814,7 @@ class TestDisable:
             c for c in mocked_responses.calls
             if f"/providers/{EVENTGRID_RP}/" in c.request.path_url
         ]
-        assert len(eg_calls) == 8  # 4 discovery GETs + 4 DELETEs
+        assert len(eg_calls) == 6  # 3 discovery GETs + 3 DELETEs
         for call in eg_calls:
             assert f"/subscriptions/{cross_sub}/" in call.request.path_url
 
@@ -4165,8 +3886,8 @@ class TestDisable:
         ]
         assert not any(f"/dataflows/{f['resp_name']}" in p for p in delete_paths)
         assert not any(f"/dataflowGraphs/{f['graph_name']}" in p for p in delete_paths)
-        # endpoint, pub/sub bindings and both topic spaces
-        assert len(delete_paths) == 5
+        # endpoint + pub + sub + ts = 4 DELETEs
+        assert len(delete_paths) == 4
         assert any(f"/dataflowEndpoints/{f['ep_name']}" in p for p in delete_paths)
 
     def test_orphaned_response_dataflow(self, mocked_cmd, mocked_responses: responses, mocker):
@@ -4192,7 +3913,8 @@ class TestDisable:
         assert f"/dataflowProfiles/{MGMT_ACTIONS_DEFAULT_DATAFLOW_PROFILE}/" in resp_deletes[0]
         # Graph deletion is NOT attempted (already gone)
         assert not any(f"/dataflowGraphs/{f['graph_name']}" in p for p in delete_paths)
-        assert len(delete_paths) == 6
+        # resp + endpoint + pub + sub + ts = 5 DELETEs
+        assert len(delete_paths) == 5
 
 
 # ---------------------------------------------------------------------------
@@ -4460,19 +4182,8 @@ class TestShow:
                     ),
                     json={
                         "name": ts_name,
-                        "properties": {"topicTemplates": expected_templates[:1]},
+                        "properties": {"topicTemplates": expected_templates},
                     } if include_topic_space else {"error": {"code": "ResourceNotFound"}},
-                    status=200 if include_topic_space else 404,
-                )
-                response_name = get_mgmt_actions_resource_name("replies", f["instance_rid"])
-                mocked_responses.add(
-                    responses.GET, _build_eg_endpoint(
-                        f["eg_ns_name"], f["eg_rg"], subscription_id=eg_sub,
-                        sub_resource=f"/topicSpaces/{response_name}",
-                    ),
-                    json=_build_topic_space_response(
-                        response_name, expected_templates[1:],
-                    ) if include_topic_space else {"error": {"code": "ResourceNotFound"}},
                     status=200 if include_topic_space else 404,
                 )
 
@@ -4588,8 +4299,7 @@ class TestShow:
         assert eg["topicSpace"]["name"] == f["ts_name"]
         assert eg["topicSpace"]["scopeId"] == f["instance_name"]
         assert eg["topicSpace"]["exists"] is True
-        assert eg["topicSpace"]["topicTemplates"] == _get_expected_topic_templates(f["instance_name"])[:1]
-        assert eg["topicSpace"]["response"]["topicTemplates"] == _get_expected_topic_templates(f["instance_name"])[1:]
+        assert len(eg["topicSpace"]["topicTemplates"]) == 2
         assert eg["permissionBindings"]["publisher"]["name"] == f["pub_name"]
         assert eg["permissionBindings"]["publisher"]["clientGroup"] == MQTT_CLIENT_GROUP
         assert eg["permissionBindings"]["subscriber"]["name"] == f["sub_name"]
@@ -4606,7 +4316,7 @@ class TestShow:
         assert adr["managementEndpoint"]["scopeId"] == f["instance_name"]
 
         # instance GET + ADR GET + EG NS GET + TS GET + Pub GET + Sub GET + EP GET + Graph GET + Resp GET
-        assert len(mocked_responses.calls) == 10
+        assert len(mocked_responses.calls) == 9
 
     def test_enabled_without_registered_client_grants(self, mocked_cmd, mocked_responses: responses):
         f = self._make_show_fixtures()
@@ -4618,32 +4328,6 @@ class TestShow:
         assert result["eventGrid"]["permissionBindings"]["exists"] is False
         assert result["eventGrid"]["permissionBindings"]["publisher"]["exists"] is False
         assert result["eventGrid"]["permissionBindings"]["subscriber"]["exists"] is False
-
-    @pytest.mark.parametrize("legacy", [False, True], ids=["missing-response-space", "combined-legacy-space"])
-    def test_not_enabled_without_both_directional_spaces(self, mocked_cmd, mocked_responses: responses, legacy):
-        f = self._make_show_fixtures()
-        self._register_show_mocks(mocked_responses, f)
-        if legacy:
-            request_url = _build_eg_endpoint(
-                f["eg_ns_name"], f["eg_rg"], sub_resource=f"/topicSpaces/{f['ts_name']}",
-            )
-            mocked_responses.replace(
-                responses.GET, request_url,
-                json=_build_topic_space_response(f["ts_name"], _get_expected_topic_templates(f["instance_name"])),
-            )
-        else:
-            response_name = get_mgmt_actions_resource_name("replies", f["instance_rid"])
-            response_url = _build_eg_endpoint(
-                f["eg_ns_name"], f["eg_rg"], sub_resource=f"/topicSpaces/{response_name}",
-            )
-            mocked_responses.replace(
-                responses.GET, response_url, json={"error": {"code": "ResourceNotFound"}}, status=404,
-            )
-
-        result = MgmtActions(cmd=mocked_cmd).show(name=f["instance_name"], resource_group_name=f["rg"])
-
-        assert result["enabled"] is False
-        assert result["eventGrid"]["topicSpace"]["exists"] is True
 
     def test_warns_about_legacy_bindings(self, mocked_cmd, mocked_responses: responses, caplog):
         f = self._make_show_fixtures()
@@ -4716,7 +4400,7 @@ class TestShow:
         mocked_responses: responses,
         missing_resource: str,
     ):
-        """Only the topic space is required; registered-client bindings are optional."""
+        """Only the topic space is required. Registered-client bindings are optional."""
         f = self._make_show_fixtures()
         kwargs = {
             "include_topic_space": missing_resource != "topic_space",
