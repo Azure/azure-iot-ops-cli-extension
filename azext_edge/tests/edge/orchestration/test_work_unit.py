@@ -1083,6 +1083,9 @@ def assert_exception(
         build_target_scenario(
             check_cluster=True,
         ),
+        build_target_scenario(
+            check_cluster=False,
+        ),
         # Basic unavailable scenario
         build_target_scenario(
             health_checks_max=1,
@@ -1351,7 +1354,7 @@ def test_iot_ops_init(
 
     optional_flags = ["no_progress", "ensure_latest", "check_cluster", "no_preflight"]
     for key in optional_flags:
-        if target_scenario.get(key):
+        if target_scenario.get(key) is not None:
             init_call_kwargs[key] = target_scenario[key]
 
     for key in ["health_checks_max", "health_checks_interval"]:

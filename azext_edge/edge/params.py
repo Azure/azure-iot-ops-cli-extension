@@ -1457,7 +1457,9 @@ def load_iotops_arguments(self, _):
             "check_cluster",
             options_list=["--check-cluster"],
             arg_type=get_three_state_flag(),
-            help="Enforce a check for minimum cluster requirements before bootstrapping.",
+            help="Enforce a check for minimum cluster requirements before bootstrapping. "
+            "Off by default. Other pre-flight checks still apply "
+            "when cluster readiness checks are not enabled.",
             is_preview=True,
         )
         context.argument(
