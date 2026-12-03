@@ -201,9 +201,16 @@ def test_fixed_branch_wrappers_cannot_override_source_cloud_or_runtime():
         assert bool(pipeline["schedules"]) == (definition["cloud"] == "public")
         assert "Runtime" not in definition["name"]
     template = yaml.safe_load((ROOT / ".azure-devops/templates/branch-health-stages.yml").read_text())
+    checks = next(item for item in template["stages"] if "${{ each check in split('Lint,Unit', ',') }}" in item)
+    check = checks["${{ each check in split('Lint,Unit', ',') }}"][0]
+    assert check["${{ if eq(check, 'Unit') }}"]["dependsOn"] == ["Build", "Lint"]
+    assert check["${{ else }}"]["dependsOn"] == "Build"
     live = template["stages"][-1]["${{ if eq(parameters.mode, 'Integration tests') }}"]
-    for stage in live:
-        assert {"Build", "Lint", "Unit"} <= set(stage["dependsOn"])
+    stages = {stage["stage"]: stage for stage in live}
+    for name in ("Integration", "TrustBundle"):
+        assert stages[name]["dependsOn"] == ["Build", "Lint"]
+        assert "dependencies.Unit" not in stages[name].get("condition", "")
+    assert {"Build", "Lint", "Unit", "Integration", "TrustBundle"} <= set(stages["Results"]["dependsOn"])
     integration = live[0]["jobs"][0]["parameters"]
     assert integration["monitor"] and integration["monitorKind"] == "branch"
 

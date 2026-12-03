@@ -127,7 +127,10 @@ stages:
   - ${{ each check in split('Lint,Unit', ',') }}:
       - stage: ${{ check }}
         displayName: ${{ check }} selected source
-        dependsOn: Build
+        ${{ if eq(check, 'Unit') }}:
+          dependsOn: [Build, Lint]
+        ${{ else }}:
+          dependsOn: Build
         variables:
           candidateArtifact: $[ stageDependencies.Build.Build.outputs['bundle.artifact'] ]
         jobs:
@@ -184,7 +187,7 @@ stages:
   - ${{ if eq(parameters.mode, 'Integration tests') }}:
       - stage: Integration
         displayName: Test selected dev runtime
-        dependsOn: [Build, Lint, Unit]
+        dependsOn: [Build, Lint]
         condition: and(succeeded(), eq(dependencies.Build.outputs['Build.plan.hasParallel'], 'true'))
         variables:
           candidateArtifact: $[ stageDependencies.Build.Build.outputs['bundle.artifact'] ]
@@ -206,10 +209,10 @@ stages:
       # Dev tests use unique SecretSync names, so trust-bundle shards run beside Integration.
       - stage: TrustBundle
         displayName: Test selected dev trust bundle
-        dependsOn: [Build, Lint, Unit]
+        dependsOn: [Build, Lint]
         condition: >-
           and(not(canceled()), eq(dependencies.Build.result, 'Succeeded'),
-              eq(dependencies.Lint.result, 'Succeeded'), eq(dependencies.Unit.result, 'Succeeded'),
+              eq(dependencies.Lint.result, 'Succeeded'),
               eq(dependencies.Build.outputs['Build.plan.hasTrustBundle'], 'true'))
         variables:
           candidateArtifact: $[ stageDependencies.Build.Build.outputs['bundle.artifact'] ]
