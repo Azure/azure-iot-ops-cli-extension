@@ -218,7 +218,7 @@ stages:
                   condition: succeededOrFailed()
       - stage: Unit
         displayName: Unit
-        dependsOn: Plan
+        dependsOn: [Plan, Lint]
         condition: and(succeeded(), eq(coalesce(variables['ReleaseCandidateBuildId'], '0'), '0'))
         jobs:
           - job: Unit

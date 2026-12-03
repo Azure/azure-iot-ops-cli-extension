@@ -1870,7 +1870,7 @@ def test_yaml_keeps_dry_run_separate_and_reuses_existing_tests():
     integration = next(stage for stage in live if stage["stage"] == "Integration")
     assert integration["dependsOn"] == ["Plan", "Build", "Lint"]
     unit = next(stage for stage in live if stage["stage"] == "Unit")
-    assert unit["dependsOn"] == "Plan"
+    assert unit["dependsOn"] == ["Plan", "Lint"]
     qualify = next(stage for stage in live if stage["stage"] == "Qualify")
     assert qualify["dependsOn"] == ["Plan", "Build", "Lint", "Unit", "Integration", "TrustBundle"]
     assert "in(dependencies.TrustBundle.result, 'Succeeded', 'Skipped')" in qualify["condition"]
