@@ -102,11 +102,25 @@ az iot ops mgmt-actions enable \
     --eg-resource-id <event-grid-namespace-resource-id>
 ```
 
-This removes the instance's two CLI-created `$all` permission bindings. Existing bindings for an explicit client group are preserved. To grant or change registered-client access, add `--eg-client-group <approved-group>`; `$all` is rejected. The group receives publish and subscribe access to this instance's request and response topics, so it must contain only clients trusted to invoke management actions and read their responses.
+This removes the instance's two CLI-created `$all` permission bindings. Existing explicit client groups are retained, but their access is narrowed to publishing requests and subscribing to responses. To grant or change registered-client access, add `--eg-client-group <approved-group>`; `$all` is rejected. The group must contain only clients trusted to invoke management actions and read their responses.
 
-`mgmt-actions show` reports binding existence separately from the overall `enabled` flag and warns about legacy `$all` bindings. Missing registered-client bindings are normal for managed-identity-only access.
+The CLI creates two topic spaces scoped to this instance:
 
-The repair does not remove other permission bindings or change RBAC assignments. Review overlapping topic spaces, client-group membership, and namespace or inherited RBAC grants separately. Removing one binding does not revoke access granted elsewhere. Allow for authorization propagation, then verify that an unrelated registered client cannot publish requests or subscribe to responses, while ARM invocation still succeeds.
+| Identity | Requests | Responses |
+|---|---|---|
+| ADR namespace managed identity | Publisher | Subscriber |
+| Dataflows authentication identity | Subscriber | Publisher |
+| Explicit MQTT client group (optional) | Publisher | Subscriber |
+
+Managed-identity roles are assigned at each topic-space scope, not at namespace scope. ADR and Dataflows must use different identities. The old `mgmt-actions-ops-<hash>` space is narrowed to `actions/requests/<instance>/#`; `mgmt-actions-replies-<hash>` covers only `actions/responses/<instance>/#`. Payloads and request routing are unchanged.
+
+Older CLI versions also assigned both built-in roles at namespace scope. Enable fails if it finds those broader grants, since adding narrower ones would not restrict them. After reviewing other uses of the selected identities, rerun with `--remove-legacy-roles` to remove only those two built-in roles at the exact Event Grid namespace scope for the selected ADR/Dataflows identities. This can affect other instances or live-data connections sharing those identities. Inherited grants or wrong-direction topic-space roles need manual repair; they are never automatically deleted.
+
+Custom role override options (`--adr-role-ids` / `--ops-role-ids`) are rejected because a list of arbitrary roles cannot specify safe directions. Configure scoped custom grants manually and use `--skip-ra`. Skipping role creation still checks built-in role conflicts and resolves the selected identities; it does not inspect custom-role contents or group-inherited access. With `--remove-legacy-roles`, it also removes the approved legacy grants, so ensure manual replacements exist first.
+
+`mgmt-actions show` reports requests under `eventGrid.topicSpace` and responses under `eventGrid.topicSpace.response`. Both topic templates must match the instance for `enabled=true`; missing registered-client bindings are normal. This is a configuration check, not proof of effective authorization. Disable removes both topic spaces and the two bindings, including partial setup; other role grants are retained.
+
+Review overlapping topic spaces, client-group membership, custom roles, and inherited grants separately. Removing one grant does not revoke access granted elsewhere. Allow for authorization propagation, then verify ARM invocation succeeds, ADR cannot publish responses or subscribe to requests, Dataflows has the opposite directions, and neither identity can access another instance's topics. No command completion substitutes for those live checks.
 
 ## Switching Protocols
 

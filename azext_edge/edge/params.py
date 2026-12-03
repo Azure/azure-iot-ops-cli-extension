@@ -1684,24 +1684,33 @@ def load_iotops_arguments(self, _):
         context.argument(
             "eg_client_group",
             options_list=["--eg-client-group"],
-            help="Explicit MQTT client group to grant publish and subscribe access to management-action topics. "
+            help="Explicit MQTT client group to grant request-publish and response-subscribe access. "
             "By default, no registered-client access is added and legacy $all bindings are removed. "
-            "Existing explicit client-group grants are preserved. $all is not allowed.",
+            "Existing explicit client-group grants are narrowed to these directions. $all is not allowed.",
+        )
+        context.argument(
+            "remove_legacy_roles",
+            options_list=["--remove-legacy-roles"],
+            arg_type=get_three_state_flag(),
+            help="Remove the two built-in Event Grid data roles at namespace scope for the selected ADR and "
+            "Dataflows identities when migrating older enablement. May affect other uses of those identities. "
+            "Inherited or custom grants require manual review.",
+            arg_group="Role Assignment",
         )
         context.argument(
             "adr_role_ids",
             options_list=["--adr-role-ids"],
             nargs="+",
-            help="Custom role Ids for ADR namespace managed identity role assignments against the EG namespace. "
-            "Default: 'Event Grid TopicSpaces Publisher' and 'Event Grid TopicSpaces Subscriber'.",
+            help="Legacy option; custom overrides are rejected. Configure directional custom roles manually "
+            "on the request/response topic spaces and use --skip-ra.",
             arg_group="Role Assignment",
         )
         context.argument(
             "ops_role_ids",
             options_list=["--ops-role-ids"],
             nargs="+",
-            help="Custom role Ids for AIO extension managed identity role assignments against the EG namespace. "
-            "Default: 'Event Grid TopicSpaces Publisher' and 'Event Grid TopicSpaces Subscriber'.",
+            help="Legacy option; custom overrides are rejected. Configure directional custom roles manually "
+            "on the request/response topic spaces and use --skip-ra.",
             arg_group="Role Assignment",
         )
         context.argument(

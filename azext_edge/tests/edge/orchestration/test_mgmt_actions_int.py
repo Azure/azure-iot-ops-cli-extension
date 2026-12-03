@@ -292,7 +292,8 @@ def _describe_existing_state(show_result: Dict) -> List[str]:
             found.append(f"instance.{key}")
 
     eg_section = show_result.get("eventGrid")
-    if eg_section and (eg_section.get("topicSpace") or {}).get("exists"):
+    topic_space = (eg_section or {}).get("topicSpace") or {}
+    if topic_space.get("exists") or (topic_space.get("response") or {}).get("exists"):
         found.append("eventGrid.topicSpace")
 
     adr_section = show_result.get("deviceRegistryNamespace") or {}
@@ -577,6 +578,7 @@ def _assert_sub_resources_exist(show_result: Dict) -> None:
     eg_section = show_result["eventGrid"]
     assert eg_section is not None, "eventGrid section was null, the management endpoint was not discoverable"
     assert eg_section["topicSpace"]["exists"] is True
+    assert eg_section["topicSpace"]["response"]["exists"] is True
 
     adr_section = show_result["deviceRegistryNamespace"]
     assert adr_section is not None
@@ -629,6 +631,7 @@ def test_mgmt_actions_lifecycle(request, mgmt_actions_setup, auth_mode: str) -> 
     # --- Enable ---
     enable_result = run(enable_command)
     topic_space_name = enable_result["eventGrid"]["topicSpace"]["name"]
+    response_space_name = enable_result["eventGrid"]["topicSpace"]["response"]["name"]
     assert topic_space_name
     assert enable_result["instance"]["requestDataflowGraph"]["name"]
 
@@ -647,21 +650,29 @@ def test_mgmt_actions_lifecycle(request, mgmt_actions_setup, auth_mode: str) -> 
     for key in ("publisher", "subscriber"):
         assert after_enable["eventGrid"]["permissionBindings"][key]["exists"] is False
 
-    # --- Role assignments landed at Event Grid namespace scope ---
-    # enable reports both principals it granted. Assert it claims the right
-    # roles, then assert those claims are true at the scope. The dataflow
-    # identity is the AIO extension MI or the supplied UAMI depending on mode.
+    # Verify both directions at their topic-space scopes, not a namespace-wide grant.
     expected_roles = {EG_TOPICSPACES_PUBLISHER_ROLE_ID, EG_TOPICSPACES_SUBSCRIBER_ROLE_ID}
     role_assignments = enable_result["roleAssignments"]
     for identity_key in ("adrNamespace", "dataflowIdentity"):
         granted = role_assignments[identity_key]
         assert granted["principalId"], f"{identity_key} has no principal after enable"
         assert set(granted["roles"]) == expected_roles, f"unexpected roles for {identity_key}: {granted['roles']}"
-        assert_role_assignment(
-            scope=eg_resource_id,
-            assignee=granted["principalId"],
-            expected_role_ids=granted["roles"],
+        directions = (
+            [(topic_space_name, EG_TOPICSPACES_PUBLISHER_ROLE_ID),
+             (response_space_name, EG_TOPICSPACES_SUBSCRIBER_ROLE_ID)]
+            if identity_key == "adrNamespace"
+            else [(topic_space_name, EG_TOPICSPACES_SUBSCRIBER_ROLE_ID),
+                  (response_space_name, EG_TOPICSPACES_PUBLISHER_ROLE_ID)]
         )
+        assert granted["scopes"] == [
+            {"scope": f"{eg_resource_id}/topicSpaces/{space}", "roleId": role} for space, role in directions
+        ]
+        for grant in granted["scopes"]:
+            assert_role_assignment(
+                scope=grant["scope"],
+                assignee=granted["principalId"],
+                expected_role_ids=[grant["roleId"]],
+            )
     if mi_id:
         assert role_assignments["dataflowIdentity"]["principalId"] != role_assignments["adrNamespace"][
             "principalId"
@@ -692,7 +703,9 @@ def test_mgmt_actions_lifecycle(request, mgmt_actions_setup, auth_mode: str) -> 
     # Event Grid side directly since show can no longer reach it.
     assert after_disable["deviceRegistryNamespace"]["managementEndpoint"] is None
     assert after_disable["eventGrid"] is None
-    assert topic_space_name not in _list_topic_space_names(eg_resource_id)
+    remaining = _list_topic_space_names(eg_resource_id)
+    assert topic_space_name not in remaining
+    assert response_space_name not in remaining
 
     # --- Disable is idempotent ---
     run(f"az iot ops mgmt-actions disable {common} -y")

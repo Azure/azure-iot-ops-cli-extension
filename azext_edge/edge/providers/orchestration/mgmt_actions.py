@@ -72,6 +72,10 @@ def _validate_eg_client_group(client_group: Optional[str]) -> None:
         )
 
 
+def _response_topic_space_name(request_topic_space_name: str) -> str:
+    return request_topic_space_name.replace("mgmt-actions-ops-", "mgmt-actions-replies-", 1)
+
+
 def _build_graph_rules_config(topic_prefix_regex: str) -> List[Dict]:
     """Build the configuration array for the graph-dataflow-map rules engine.
 
@@ -171,7 +175,7 @@ def _log_disable_summary(
     if sub_exists:
         eg_pairs.append(("Permission binding (subscriber)", "sub"))
     if ts_exists:
-        eg_pairs.append(("Topic space", "ops"))
+        eg_pairs.append(("Request and response topic spaces (including partial setup)", "ops"))
 
     eg_ns_label = f"Event Grid Namespace ({eg_ctx.namespace_name})" if eg_ctx else "Event Grid Namespace"
 
@@ -186,7 +190,7 @@ def _log_disable_summary(
     render_summary(
         title=f"Resources to remove ({total})",
         sections=sections,
-        footer="Note: Role assignments are NOT removed.",
+        footer="Deleting topic spaces ends their topic access. Other role assignments are retained.",
     )
 
     # Log resource names at info level for debugging / portal cross-reference
@@ -240,6 +244,7 @@ class MgmtActions(EventGridProviderBase):
         adr_role_ids: Optional[List[str]] = None,
         ops_role_ids: Optional[List[str]] = None,
         skip_role_assignments: Optional[bool] = None,
+        remove_legacy_roles: bool = False,
         dataflow_profile: Optional[str] = None,
         registry_endpoint: Optional[str] = None,
         no_progress: Optional[bool] = None,
@@ -252,6 +257,11 @@ class MgmtActions(EventGridProviderBase):
         from ...util.machinery import scoped_semver_import
 
         _validate_eg_client_group(eg_client_group)
+        if adr_role_ids or ops_role_ids:
+            raise InvalidArgumentValueError(
+                "Custom role overrides cannot guarantee directional topic isolation. "
+                "Configure custom roles on the request/response topic spaces and use --skip-ra instead."
+            )
 
         if not CloudConfig(self.cmd).supports_eventgrid_mqtt:
             raise ValidationError(
@@ -317,8 +327,7 @@ class MgmtActions(EventGridProviderBase):
             cat_eg: ["Topic space", "Permission bindings"],
             cat_adr: ["Managed identity", "Management endpoint"],
         }
-        if not skip_role_assignments:
-            config_cats[cat_roles] = ["ADR namespace roles", "Dataflow identity roles"]
+        config_cats[cat_roles] = ["ADR namespace roles", "Dataflow identity roles"]
         config_cats[cat_aio] = ["EG dataflow endpoint", "Dataflow graph", "Response dataflow"]
 
         with WorkflowDisplay(
@@ -374,7 +383,7 @@ class MgmtActions(EventGridProviderBase):
 
             # Assign roles after ADR identity enablement but before dataflows can connect to EG.
             role_assignments_result = None
-            if not skip_role_assignments:
+            with display.step_scope(cat_roles, "ADR namespace roles"):
                 display.update_step(cat_roles, "ADR namespace roles", StepState.ACTIVE)
                 display.update_step(cat_roles, "Dataflow identity roles", StepState.ACTIVE)
                 try:
@@ -386,11 +395,15 @@ class MgmtActions(EventGridProviderBase):
                         eg_ctx=eg_ctx,
                         adr_principal_id=adr_result["identity"]["principalId"],
                         dataflow_auth_principal_id=dataflow_auth_principal_id,
+                        instance_resource_id=instance_resource_id,
                         adr_role_ids=adr_role_ids,
                         ops_role_ids=ops_role_ids,
+                        skip_role_assignments=skip_role_assignments,
+                        remove_legacy_roles=remove_legacy_roles,
                     )
-                    display.update_step(cat_roles, "ADR namespace roles", StepState.COMPLETE, "done")
-                    display.update_step(cat_roles, "Dataflow identity roles", StepState.COMPLETE, "done")
+                    role_detail = "checked only" if skip_role_assignments else "done"
+                    display.update_step(cat_roles, "ADR namespace roles", StepState.COMPLETE, role_detail)
+                    display.update_step(cat_roles, "Dataflow identity roles", StepState.COMPLETE, role_detail)
                 except Exception as exc:
                     display.update_step(cat_roles, "ADR namespace roles", StepState.FAILED, str(exc)[:40])
                     display.update_step(cat_roles, "Dataflow identity roles", StepState.FAILED, str(exc)[:40])
@@ -455,6 +468,7 @@ class MgmtActions(EventGridProviderBase):
         ]:
             sub_result.pop("exists", None)
             sub_result.pop("updated", None)
+        topic_space_result["response"].pop("exists", None)
 
         # Extract our custom location's endpoint for the consumer-facing return
         our_endpoint = adr_result.get("managementEndpoints", {}).get(
@@ -629,8 +643,19 @@ class MgmtActions(EventGridProviderBase):
                         except ResourceNotFoundError:
                             pass
 
+                        response_space = self._get_topic_space(eg_ctx, _response_topic_space_name(ts_name))
+                        topic_space_section["response"] = response_space
                         permission_bindings = self._get_eg_permission_bindings(eg_ctx, instance_resource_id)
-                        eg_all_exist = ts_exists
+                        expected_request = [MGMT_ACTIONS_REQUEST_TOPIC_TEMPLATE.format(scope_id=name)]
+                        expected_response = [MGMT_ACTIONS_RESPONSE_TOPIC_TEMPLATE.format(scope_id=name)]
+                        eg_all_exist = (
+                            ts_exists and topic_space_section["topicTemplates"] == expected_request
+                            and response_space.get("topicTemplates") == expected_response
+                        )
+                        if ts_exists and not eg_all_exist:
+                            logger.warning(
+                                "Management-action topic spaces are not directionally configured. Re-run enable."
+                            )
                         eg_section = {
                             "namespace": {
                                 "name": eg_ctx.namespace_name,
@@ -1171,15 +1196,16 @@ class MgmtActions(EventGridProviderBase):
 
         if ts_exists:
             with display.step_scope(category, "Topic space"):
-                _graceful_delete(
-                    lambda: self.eventgrid_mgmt_client.topic_spaces.begin_delete(
-                        resource_group_name=eg_ctx.resource_group_name,
-                        namespace_name=eg_ctx.namespace_name,
-                        topic_space_name=ts_name,
-                    ),
-                    resource_desc=f"topic space '{ts_name}'",
-                    **kwargs,
-                )
+                for space_name in (ts_name, _response_topic_space_name(ts_name)):
+                    _graceful_delete(
+                        lambda: self.eventgrid_mgmt_client.topic_spaces.begin_delete(
+                            resource_group_name=eg_ctx.resource_group_name,
+                            namespace_name=eg_ctx.namespace_name,
+                            topic_space_name=space_name,
+                        ),
+                        resource_desc=f"topic space '{space_name}'",
+                        **kwargs,
+                    )
                 display.update_step(category, "Topic space", StepState.COMPLETE, "removed")
         else:
             display.update_step(category, "Topic space", StepState.SKIPPED, "not found")
@@ -1209,13 +1235,9 @@ class MgmtActions(EventGridProviderBase):
         rg = eg_ctx.resource_group_name
         ns = eg_ctx.namespace_name
 
-        ts_exists = True
-        try:
-            self.eventgrid_mgmt_client.topic_spaces.get(
-                resource_group_name=rg, namespace_name=ns, topic_space_name=ts_name,
-            )
-        except ResourceNotFoundError:
-            ts_exists = False
+        request_space = self._get_topic_space(eg_ctx, ts_name)
+        response_space = self._get_topic_space(eg_ctx, _response_topic_space_name(ts_name))
+        ts_exists = request_space["exists"] or response_space["exists"]
 
         pub_exists = True
         try:
@@ -1289,56 +1311,45 @@ class MgmtActions(EventGridProviderBase):
         instance_resource_id: str,
         **kwargs,
     ) -> Dict:
-        """Create or confirm the mgmt-actions topic space on the EG namespace.
-
-        Uses GET-then-PUT to report accurate status. The topic space includes both
-        request and response topic templates scoped to the instance name.
-        """
+        """Reconcile separate request/response spaces, narrowing the legacy combined space."""
         topic_space_name = get_mgmt_actions_resource_name("ops", instance_resource_id)
-        request_template = MGMT_ACTIONS_REQUEST_TOPIC_TEMPLATE.format(scope_id=instance_name)
-        response_template = MGMT_ACTIONS_RESPONSE_TOPIC_TEMPLATE.format(scope_id=instance_name)
-        topic_templates = [request_template, response_template]
+        request = self._ensure_topic_space(
+            eg_ctx, topic_space_name, MGMT_ACTIONS_REQUEST_TOPIC_TEMPLATE.format(scope_id=instance_name), **kwargs,
+        )
+        response = self._ensure_topic_space(
+            eg_ctx, _response_topic_space_name(topic_space_name),
+            MGMT_ACTIONS_RESPONSE_TOPIC_TEMPLATE.format(scope_id=instance_name), **kwargs,
+        )
+        return {
+            **request, "scopeId": instance_name, "response": response,
+            "exists": request["exists"] and response["exists"],
+        }
 
-        # Check if topic space already exists
+    def _get_topic_space(self, eg_ctx: EgNamespaceContext, name: str) -> Dict:
         try:
-            self.eventgrid_mgmt_client.topic_spaces.get(
+            resource = self.eventgrid_mgmt_client.topic_spaces.get(
                 resource_group_name=eg_ctx.resource_group_name,
                 namespace_name=eg_ctx.namespace_name,
-                topic_space_name=topic_space_name,
+                topic_space_name=name,
             )
-            logger.info("Topic space '%s' already exists on namespace '%s'.", topic_space_name, eg_ctx.namespace_name)
-            return {
-                "name": topic_space_name,
-                "topicTemplates": topic_templates,
-                "scopeId": instance_name,
-                "exists": True,
-            }
+            return {"name": name, "topicTemplates": resource["properties"]["topicTemplates"], "exists": True}
         except ResourceNotFoundError:
-            pass
+            return {"name": name, "exists": False}
 
-        # Create the topic space
-        topic_space_payload = {
-            "properties": {
-                "description": (f"Management actions topic space for IoT Operations instance '{instance_name}'."),
-                "topicTemplates": topic_templates,
-            }
-        }
+    def _ensure_topic_space(self, eg_ctx: EgNamespaceContext, name: str, template: str, **kwargs) -> Dict:
+        existing = self._get_topic_space(eg_ctx, name)
+        if existing.get("topicTemplates") == [template]:
+            return existing
 
         poller = self.eventgrid_mgmt_client.topic_spaces.begin_create_or_update(
             resource_group_name=eg_ctx.resource_group_name,
             namespace_name=eg_ctx.namespace_name,
-            topic_space_name=topic_space_name,
-            topic_space_info=topic_space_payload,
+            topic_space_name=name,
+            topic_space_info={"properties": {"topicTemplates": [template]}},
         )
         wait_for_terminal_state(poller, **kwargs)
-        logger.info("Created topic space '%s' on namespace '%s'.", topic_space_name, eg_ctx.namespace_name)
-
-        return {
-            "name": topic_space_name,
-            "topicTemplates": topic_templates,
-            "scopeId": instance_name,
-            "exists": False,
-        }
+        logger.info("Configured topic space '%s' for '%s'.", name, template)
+        return {"name": name, "topicTemplates": [template], "exists": False}
 
     def _get_eg_permission_bindings(self, eg_ctx: EgNamespaceContext, instance_resource_id: str) -> Dict:
         result: Dict = {}
@@ -1353,6 +1364,7 @@ class MgmtActions(EventGridProviderBase):
                 )
                 section["exists"] = True
                 section["clientGroup"] = resource["properties"]["clientGroupName"]
+                section["topicSpace"] = resource["properties"]["topicSpaceName"]
             except ResourceNotFoundError:
                 pass
             result[key] = section
@@ -1417,20 +1429,21 @@ class MgmtActions(EventGridProviderBase):
                     )
                     existing = None
                     updated = True
-                result[key] = {
-                    "name": binding_name,
-                    "clientGroup": existing["properties"]["clientGroupName"] if existing else None,
-                    "exists": existing is not None,
-                }
-                continue
+                if existing is None:
+                    result[key] = {"name": binding_name, "clientGroup": None, "exists": False}
+                    continue
 
+            client_group = eg_client_group or existing["properties"]["clientGroupName"]
+            target_space = topic_space_name if key == "publisher" else _response_topic_space_name(topic_space_name)
             properties = {
-                "clientGroupName": eg_client_group,
+                "clientGroupName": client_group,
                 "permission": permission,
-                "topicSpaceName": topic_space_name,
+                "topicSpaceName": target_space,
             }
             if existing and all(existing["properties"].get(field) == value for field, value in properties.items()):
-                result[key] = {"name": binding_name, "clientGroup": eg_client_group, "exists": True}
+                result[key] = {
+                    "name": binding_name, "clientGroup": client_group, "topicSpace": target_space, "exists": True,
+                }
                 continue
 
             all_exists = False
@@ -1457,7 +1470,9 @@ class MgmtActions(EventGridProviderBase):
                 permission,
                 eg_ctx.namespace_name,
             )
-            result[key] = {"name": binding_name, "clientGroup": eg_client_group, "exists": True}
+            result[key] = {
+                "name": binding_name, "clientGroup": client_group, "topicSpace": target_space, "exists": True,
+            }
 
         result["exists"] = all_exists
         result["updated"] = updated
@@ -1806,22 +1821,17 @@ class MgmtActions(EventGridProviderBase):
         eg_ctx: EgNamespaceContext,
         adr_principal_id: str,
         dataflow_auth_principal_id: str,
+        instance_resource_id: str,
         adr_role_ids: Optional[List[str]] = None,
         ops_role_ids: Optional[List[str]] = None,
-    ) -> Dict:
-        """Assign EG Topic Spaces Publisher/Subscriber roles for both identity principals.
-
-        Two principals need EG namespace access:
-        - ADR namespace system MI (for device registry ↔ EG communication)
-        - Dataflow auth identity (for dataflow endpoint ↔ EG communication)
-
-        Uses a separate PermissionManager when the EG namespace is in a different
-        subscription than the instance. Role assignments are idempotent — existing
-        assignments are skipped.
-        """
-        default_role_ids = [EG_TOPICSPACES_PUBLISHER_ROLE_ID, EG_TOPICSPACES_SUBSCRIBER_ROLE_ID]
-        resolved_adr_roles = adr_role_ids or default_role_ids
-        resolved_ops_roles = ops_role_ids or default_role_ids
+        skip_role_assignments: bool = False,
+        remove_legacy_roles: bool = False,
+    ) -> Optional[Dict]:
+        """Grant opposite role directions on two instance-scoped topic spaces."""
+        if adr_role_ids or ops_role_ids:
+            raise InvalidArgumentValueError("Configure directional custom roles manually and use --skip-ra.")
+        if adr_principal_id.lower() == dataflow_auth_principal_id.lower():
+            raise ValidationError("ADR and Dataflows must use different identities for directional topic isolation.")
 
         # Use a cross-subscription PermissionManager when the EG namespace lives
         # in a different subscription than the instance.
@@ -1830,27 +1840,37 @@ class MgmtActions(EventGridProviderBase):
         else:
             eg_permission_manager = self.permission_manager
 
-        scope = eg_ctx.resource_id
-
+        request_name = get_mgmt_actions_resource_name("ops", instance_resource_id)
+        request_scope = f"{eg_ctx.resource_id}/topicSpaces/{request_name}"
+        response_scope = f"{eg_ctx.resource_id}/topicSpaces/{_response_topic_space_name(request_name)}"
         identity_assignments = [
-            ("adrNamespace", adr_principal_id, resolved_adr_roles),
-            ("dataflowIdentity", dataflow_auth_principal_id, resolved_ops_roles),
+            ("adrNamespace", adr_principal_id, [
+                (request_scope, EG_TOPICSPACES_PUBLISHER_ROLE_ID),
+                (response_scope, EG_TOPICSPACES_SUBSCRIBER_ROLE_ID),
+            ]),
+            ("dataflowIdentity", dataflow_auth_principal_id, [
+                (request_scope, EG_TOPICSPACES_SUBSCRIBER_ROLE_ID),
+                (response_scope, EG_TOPICSPACES_PUBLISHER_ROLE_ID),
+            ]),
         ]
-
+        legacy_roles = self._check_role_conflicts(
+            eg_permission_manager, eg_ctx, identity_assignments, remove_legacy_roles,
+        )
         result: Dict = {}
-        for result_key, principal_id, role_ids in identity_assignments:
+        for result_key, principal_id, grants in identity_assignments:
             try:
-                for role_id in role_ids:
+                for scope, role_id in grants:
                     role_def_id = ROLE_DEF_FORMAT_STR.format(
                         subscription_id=eg_ctx.subscription_id,
                         role_id=role_id,
                     )
-                    eg_permission_manager.apply_role_assignment(
-                        scope=scope,
-                        principal_id=principal_id,
-                        role_def_id=role_def_id,
-                        principal_type=PrincipalType.SERVICE_PRINCIPAL.value,
-                    )
+                    if not skip_role_assignments:
+                        eg_permission_manager.apply_role_assignment(
+                            scope=scope,
+                            principal_id=principal_id,
+                            role_def_id=role_def_id,
+                            principal_type=PrincipalType.SERVICE_PRINCIPAL.value,
+                        )
             except HttpResponseError as e:
                 raise ValidationError(
                     f"Failed to assign role(s) for principal '{principal_id}' "
@@ -1859,15 +1879,52 @@ class MgmtActions(EventGridProviderBase):
                     f"You can manually assign the required roles:\n"
                     f"  Scope: {scope}\n"
                     f"  Principal ID: {principal_id}\n"
-                    f"  Role IDs: {', '.join(role_ids)}"
+                    f"  Role ID: {role_id}"
                 )
 
             result[result_key] = {
                 "principalId": principal_id,
-                "roles": list(role_ids),
+                "roles": [role_id for _, role_id in grants],
+                "scopes": [{"scope": scope, "roleId": role_id} for scope, role_id in grants],
             }
 
+        # Install all narrow replacements before removing any broad grants.
+        for assignment_id in legacy_roles:
+            eg_permission_manager.delete_role_assignment(assignment_id)
+            logger.warning("Removed legacy namespace-scoped Event Grid role assignment '%s'.", assignment_id)
+        if skip_role_assignments:
+            logger.warning("Role creation skipped. Verify directional custom-role permissions before invoking actions.")
+            return None
         return result
+
+    @staticmethod
+    def _check_role_conflicts(
+        manager: PermissionManager, eg_ctx: EgNamespaceContext,
+        identities: List[Tuple[str, str, List[Tuple[str, str]]]], remove_legacy: bool,
+    ) -> List[str]:
+        builtins = {EG_TOPICSPACES_PUBLISHER_ROLE_ID, EG_TOPICSPACES_SUBSCRIBER_ROLE_ID}
+        allowed = {principal.lower(): {(scope.lower(), role) for scope, role in grants}
+                   for _, principal, grants in identities}
+        scopes = {eg_ctx.resource_id, *(scope for _, _, grants in identities for scope, _ in grants)}
+        conflicts = {}
+        for scope in sorted(scopes):
+            for assignment in manager.authz_client.role_assignments.list_for_scope(scope=scope, filter="atScope()"):
+                properties = assignment["properties"]
+                principal = properties["principalId"].lower()
+                role = properties["roleDefinitionId"].rsplit("/", 1)[-1].lower()
+                assignment_scope = properties["scope"].rstrip("/").lower()
+                if principal in allowed and role in builtins and (assignment_scope, role) not in allowed[principal]:
+                    conflicts[assignment["id"]] = assignment_scope
+        removable = {key for key, scope in conflicts.items() if scope == eg_ctx.resource_id.rstrip("/").lower()}
+        blocked = set(conflicts) - removable if remove_legacy else set(conflicts)
+        if blocked:
+            raise ValidationError(
+                "Existing Event Grid grants override topic isolation. Remove or narrow these assignments: "
+                f"{', '.join(sorted(blocked))}. --remove-legacy-roles permits removal only of the two built-in "
+                "roles at this namespace scope for the selected identities; "
+                "inherited or other grants need manual repair."
+            )
+        return sorted(removable)
 
     def _resolve_request_schema(
         self,
