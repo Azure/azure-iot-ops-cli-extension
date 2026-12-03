@@ -229,7 +229,12 @@ class LiveData(EventGridProviderBase):
                     display.update_step("Analyzing", "UAMI resolution", StepState.SKIPPED, "not needed")
 
         if not confirm_yes:
-            self._log_enable_summary(name, eg_ctx, skip_role_assignments)
+            self._log_enable_summary(
+                instance=instance, eg_ctx=eg_ctx, ra_scope=resolved_scope,
+                adr_role_ids=adr_role_ids, ops_role_ids=ops_role_ids,
+                user_object_ids=resolved_user_object_ids, subscriber_object_ids=resolved_subscriber_object_ids,
+                skip_role_assignments=skip_role_assignments, mi_resource=mi_resource,
+            )
         if not should_continue_prompt(confirm_yes=confirm_yes, context="Live Data enablement"):
             return None
 
@@ -421,16 +426,39 @@ class LiveData(EventGridProviderBase):
 
     def _log_enable_summary(
         self,
-        instance_name: str,
+        instance: Dict,
         eg_ctx: EgNamespaceContext,
+        ra_scope: LiveDataRoleScope,
+        adr_role_ids: Optional[List[str]],
+        ops_role_ids: Optional[List[str]],
+        user_object_ids: List[str],
+        subscriber_object_ids: List[str],
         skip_role_assignments: Optional[bool],
+        mi_resource: Optional[Dict],
     ) -> None:
-        permissions = (
-            " Role assignments are skipped (--skip-ra); existing permissions are unchanged."
-            if skip_role_assignments else
-            " It grants managed identities permission to publish and subscribe in the "
-            f'"{eg_ctx.namespace_name}" Event Grid namespace.'
-        )
+        if skip_role_assignments:
+            permissions = "Role assignments are skipped (--skip-ra); existing permissions are unchanged."
+        else:
+            scope = self._role_scope(eg_ctx, ra_scope, get_live_data_topic_space_name(instance["id"]))
+            adr_scope = instance["properties"]["adrNamespaceRef"]["resourceId"]
+            identity = mi_resource["id"] if mi_resource else "system-assigned"
+            grants = [
+                f"AIO publisher managed identity ({identity}): "
+                f"{', '.join(ops_role_ids or ['Event Grid TopicSpaces Publisher'])}; scope: {scope}",
+                f"Device Registry subscriber managed identity ({identity}, namespace: {adr_scope}): "
+                f"{', '.join(adr_role_ids or ['Event Grid TopicSpaces Subscriber'])}; scope: {scope}",
+            ]
+            if user_object_ids:
+                grants.append(
+                    f"Users ({len(user_object_ids)}): {', '.join(user_object_ids)}; "
+                    f"role: Reader; scope: {adr_scope}"
+                )
+            if subscriber_object_ids:
+                grants.append(
+                    f"Additional users/groups ({len(subscriber_object_ids)}): {', '.join(subscriber_object_ids)}; "
+                    f"role: Event Grid TopicSpaces Subscriber; scope: {scope}"
+                )
+            permissions = "Requested role assignments (existing grants are retained):\n" + "\n".join(grants)
         current_limit = eg_ctx.max_client_sessions_per_auth_name
         limit_detail = (
             f"It also increases the namespace's per-identity MQTT session limit from "
@@ -440,9 +468,10 @@ class LiveData(EventGridProviderBase):
             "and will be preserved."
         )
         console.print(
-            f'Authorized users will be able to view live data from "{instance_name}" '
+            f'Authorized users will be able to view live data from "{instance["name"]}" '
             "in the operations experience and VS Code.\n\n"
-            f"This command creates dedicated live data resources.{permissions} "
+            "This command creates dedicated live data resources.\n"
+            f"{permissions}\n\n"
             f"{limit_detail} This limit applies to all identities in the namespace, "
             "including those used by other applications.\n"
             f"Event Grid namespace: {eg_ctx.resource_id}\n\n"
@@ -455,6 +484,15 @@ class LiveData(EventGridProviderBase):
         if eg_ctx.max_client_sessions_per_auth_name >= LIVE_DATA_MIN_CLIENT_SESSIONS:
             return
         try:
+            namespace = self.eventgrid_mgmt_client.namespaces.get(
+                resource_group_name=eg_ctx.resource_group_name,
+                namespace_name=eg_ctx.namespace_name,
+            )
+            current_limit = namespace["properties"]["topicSpacesConfiguration"].get(
+                "maximumClientSessionsPerAuthenticationName", 1,
+            )
+            if current_limit >= LIVE_DATA_MIN_CLIENT_SESSIONS:
+                return
             poller = self.eventgrid_mgmt_client.namespaces.begin_update(
                 resource_group_name=eg_ctx.resource_group_name,
                 namespace_name=eg_ctx.namespace_name,
@@ -1042,8 +1080,16 @@ class LiveData(EventGridProviderBase):
                 "in the operations experience or VS Code. Active live data sessions "
                 "will stop receiving data.\n\n"
                 "This command deletes the instance's dedicated live data resources, "
-                "including session dataflow graphs, and removes permissions scoped to "
-                "its Event Grid topic space. Assets, devices, other data flows, shared "
+                "including session dataflow graphs. "
+                + (
+                    "Deleting its Event Grid topic space also removes permissions scoped to that topic space. "
+                    if ts_exists else
+                    "No Event Grid topic space was found; no topic-space permissions will be removed. "
+                    if eg_ctx else
+                    "The Event Grid topic space could not be located; manual cleanup of the topic space "
+                    "and its permissions may still be needed. "
+                )
+                + "Assets, devices, other data flows, shared "
                 "namespaces, and namespace-scoped permissions are preserved. Other "
                 "instances' live data configuration remains unchanged. The Event Grid "
                 "per-identity MQTT session limit is not reduced.\n\n"

@@ -8,6 +8,7 @@ import json
 import re
 from copy import deepcopy
 from typing import Optional
+from unittest.mock import ANY
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -1318,7 +1319,7 @@ class TestEnable:
         result = LiveData(mocked_cmd).enable("instance", "rg", eg_rid, wait_sec=0)
 
         assert result["eventGrid"]["namespace"]["subscriptionId"] == subscription_id
-        mocked_confirm.ask.assert_called_once_with("Continue?")
+        mocked_confirm.ask.assert_called_once_with("Continue?", console=ANY)
         writes = [call for call in mocked_responses.calls if call.request.method != "GET"]
         namespace_updates = [call for call in writes if call.request.url == namespace_url]
         assert len(namespace_updates) == int(needs_update)
@@ -1327,7 +1328,9 @@ class TestEnable:
         message = suppress_workflow_display.print.call_args.args[0]
         assert '"instance"' in message
         assert eg_rid in message
-        assert "grants managed identities permission to publish and subscribe" in message
+        assert "AIO publisher managed identity (system-assigned): Event Grid TopicSpaces Publisher" in message
+        assert "Device Registry subscriber managed identity" in message
+        assert "Event Grid TopicSpaces Subscriber" in message
         assert "all identities in the namespace" in message
         assert "may increase Azure spend" in message
         if needs_update:
@@ -1336,7 +1339,7 @@ class TestEnable:
             assert f"already {current_limit} and will be preserved" in message
             assert "increases" not in message
 
-    @pytest.mark.parametrize("confirm_yes,accepted", [(None, False), (None, True), (True, False)])
+    @pytest.mark.parametrize("confirm_yes,accepted", [(None, False), (None, True), (True, False), (None, "eof")])
     def test_enable_confirmation_controls_writes(
         self, mocked_cmd, mocked_responses, mocked_confirm, suppress_workflow_display, caplog, confirm_yes, accepted,
     ):
@@ -1351,6 +1354,12 @@ class TestEnable:
             responses.PATCH, _build_eg_endpoint("eg", "rg"), json=_build_eg_namespace_response("eg", "rg"),
         )
         mocked_confirm.ask.return_value = accepted
+        if accepted == "eof":
+            mocked_confirm.ask.side_effect = EOFError()
+            with pytest.raises(ValidationError, match="Re-run with --yes"):
+                LiveData(mocked_cmd).enable("instance", "rg", eg_rid, skip_role_assignments=True)
+            assert all(call.request.method == "GET" for call in mocked_responses.calls)
+            return
         result = LiveData(mocked_cmd).enable(
             "instance", "rg", eg_rid, skip_role_assignments=True, confirm_yes=confirm_yes, wait_sec=0,
         )
@@ -1358,10 +1367,11 @@ class TestEnable:
             mocked_confirm.ask.assert_not_called()
             suppress_workflow_display.print.assert_not_called()
         else:
-            mocked_confirm.ask.assert_called_once_with("Continue?")
+            mocked_confirm.ask.assert_called_once_with("Continue?", console=ANY)
             message = suppress_workflow_display.print.call_args.args[0]
             assert "Role assignments are skipped (--skip-ra)" in message
             assert "grants managed identities" not in message
+            assert "Requested role assignments" not in message
         if accepted or confirm_yes:
             assert result is not None
             assert any(call.request.method == "PATCH" for call in mocked_responses.calls)
@@ -1369,6 +1379,88 @@ class TestEnable:
             assert result is None
             assert all(call.request.method == "GET" for call in mocked_responses.calls)
             assert "Live Data enablement cancelled." in caplog.text
+
+    @pytest.mark.parametrize("latest_limit", [1, 9, 10, 40])
+    @pytest.mark.parametrize("confirm_yes", [False, True])
+    def test_session_limit_rechecked_after_confirmation(
+        self, mocked_cmd, mocked_responses, mocked_confirm, latest_limit, confirm_yes,
+    ):
+        eg_rid = _build_eg_resource_id("eg", "rg")
+        instance = _build_instance_response("instance", "rg")
+        namespace_url = _build_eg_endpoint("eg", "rg")
+        _register_enable_mocks(
+            mocked_responses, "instance", "rg", "eg", "instance-adr-ns", eg_rid,
+            "eg.example.com", instance["id"], max_client_sessions=1,
+        )
+        confirmed = confirm_yes
+
+        def confirm(*_args, **_kwargs):
+            nonlocal confirmed
+            confirmed = True
+            return True
+
+        mocked_confirm.ask.side_effect = confirm
+
+        def latest_namespace(_request):
+            assert confirmed
+            return 200, {}, json.dumps(_build_eg_namespace_response("eg", "rg", max_client_sessions=latest_limit))
+
+        mocked_responses.add_callback(responses.GET, namespace_url, callback=latest_namespace)
+        if latest_limit < 10:
+            mocked_responses.add(responses.PATCH, namespace_url, json=_build_eg_namespace_response("eg", "rg"))
+
+        LiveData(mocked_cmd).enable(
+            "instance", "rg", eg_rid, skip_role_assignments=True, confirm_yes=confirm_yes, wait_sec=0,
+        )
+
+        assert sum(
+            call.request.method == "GET" and call.request.url == namespace_url for call in mocked_responses.calls
+        ) == 2
+        assert sum(
+            call.request.method == "PATCH" and call.request.url == namespace_url for call in mocked_responses.calls
+        ) == int(latest_limit < 10)
+
+    @pytest.mark.parametrize("ra_scope", list(LiveDataRoleScope))
+    @pytest.mark.parametrize("custom_roles", [False, True])
+    def test_consent_lists_roles_principals_and_scopes(
+        self, mocked_cmd, mocked_responses, mocked_confirm, mocker, suppress_workflow_display, ra_scope, custom_roles,
+    ):
+        eg_rid = _build_eg_resource_id("eg", "rg")
+        instance = _build_instance_response("instance", "rg")
+        reader = "11111111-1111-1111-1111-111111111111"
+        subscriber = "22222222-2222-2222-2222-222222222222"
+        _register_enable_mocks(
+            mocked_responses, "instance", "rg", "eg", "instance-adr-ns", eg_rid,
+            "eg.example.com", instance["id"],
+        )
+        mocked_responses.assert_all_requests_are_fired = False
+        mocked_confirm.ask.return_value = False
+        ops_roles = ["custom-publisher"] if custom_roles else None
+        adr_roles = ["custom-subscriber"] if custom_roles else None
+
+        LiveData(mocked_cmd).enable(
+            "instance", "rg", eg_rid, ra_scope=ra_scope.value, ops_role_ids=ops_roles, adr_role_ids=adr_roles,
+            user_object_ids=[reader, reader.upper()], subscriber_object_ids=[subscriber],
+        )
+
+        message = suppress_workflow_display.print.call_args.args[0]
+        eg_scope = eg_rid
+        if ra_scope == LiveDataRoleScope.TOPIC_SPACE:
+            eg_scope += f"/topicSpaces/{get_live_data_topic_space_name(instance['id'])}"
+        adr_scope = _build_adr_namespace_resource_id("instance-adr-ns", "rg")
+        assert (
+            f"AIO publisher managed identity (system-assigned): "
+            f"{'custom-publisher' if custom_roles else 'Event Grid TopicSpaces Publisher'}; scope: {eg_scope}"
+        ) in message
+        assert (
+            f"Device Registry subscriber managed identity (system-assigned, namespace: {adr_scope}): "
+            f"{'custom-subscriber' if custom_roles else 'Event Grid TopicSpaces Subscriber'}; scope: {eg_scope}"
+        ) in message
+        assert f"Users (1): {reader}; role: Reader; scope: {adr_scope}" in message
+        assert (
+            f"Additional users/groups (1): {subscriber}; role: Event Grid TopicSpaces Subscriber; scope: {eg_scope}"
+        ) in message
+        assert all(call.request.method == "GET" for call in mocked_responses.calls)
 
     @pytest.mark.parametrize("failure", ["forbidden", "polling"])
     def test_session_limit_failure_stops_enablement(
@@ -2239,8 +2331,9 @@ class TestDisable:
             mocked_responses.add(responses.GET, endpoint, json={"properties": {}}, status=200)
             mocked_responses.add(responses.DELETE, endpoint, status=204)
 
+    @pytest.mark.parametrize("topic_space", ["found", "missing", "unknown", "eof"])
     def test_prompt_declined(
-        self, mocked_cmd, mocked_responses: responses, mocked_confirm, suppress_workflow_display, caplog,
+        self, mocked_cmd, mocked_responses: responses, mocked_confirm, suppress_workflow_display, caplog, topic_space,
     ):
         rg = generate_random_string()
         instance_name = generate_random_string()
@@ -2255,14 +2348,29 @@ class TestDisable:
         ts_name = get_live_data_topic_space_name(instance_rid)
         mocked_confirm.ask.return_value = False
         self._register_discovery(mocked_responses, instance_name, rg, ns_name, adr_ns, eg_rid, hostname, ts_name)
+        topic_url = _build_eg_endpoint(ns_name, rg, sub_resource=f"/topicSpaces/{ts_name}")
+        if topic_space == "missing":
+            mocked_responses.replace(responses.GET, topic_url, status=404)
+        elif topic_space == "unknown":
+            mocked_responses.remove(responses.GET, topic_url)
+            mocked_responses.replace(
+                responses.GET, _build_adr_endpoint(adr_ns, rg),
+                json=_build_adr_namespace_response(adr_ns, rg, observability_endpoints={}),
+            )
+        elif topic_space == "eof":
+            mocked_confirm.ask.side_effect = EOFError()
 
         provider = LiveData(cmd=mocked_cmd)
-        provider.disable(name=instance_name, resource_group_name=rg, wait_sec=0)
+        if topic_space == "eof":
+            with pytest.raises(ValidationError, match="Re-run with --yes"):
+                provider.disable(name=instance_name, resource_group_name=rg, wait_sec=0)
+        else:
+            provider.disable(name=instance_name, resource_group_name=rg, wait_sec=0)
         methods = [c.request.method for c in mocked_responses.calls]
         assert "DELETE" not in methods
         assert "PUT" not in methods
         assert "PATCH" not in methods
-        mocked_confirm.ask.assert_called_once_with("Continue?")
+        mocked_confirm.ask.assert_called_once_with("Continue?", console=ANY)
         message = suppress_workflow_display.print.call_args.args[0]
         assert instance_name in message
         assert "Active live data sessions will stop receiving data" in message
@@ -2270,7 +2378,15 @@ class TestDisable:
         assert "namespace-scoped permissions are preserved" in message
         assert "Other instances' live data configuration remains unchanged" in message
         assert "session limit is not reduced" in message
-        assert "Live Data disablement cancelled." in caplog.text
+        if topic_space == "found":
+            assert "also removes permissions scoped to that topic space" in message
+        elif topic_space == "missing":
+            assert "no topic-space permissions will be removed" in message
+        elif topic_space == "unknown":
+            assert "manual cleanup of the topic space and its permissions may still be needed" in message
+            assert "also removes permissions" not in message
+        if topic_space != "eof":
+            assert "Live Data disablement cancelled." in caplog.text
 
 
 # ---------------------------------------------------------------------------

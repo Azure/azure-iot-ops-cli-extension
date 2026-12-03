@@ -2536,6 +2536,9 @@ def load_iotops_help():
               endpoint entry (keyed by the instance's custom location).
 
             Prompts for confirmation before making changes; use --yes for automation.
+            The prompt is written to stderr. If confirmation input is unavailable, the
+            command fails with guidance to use --yes, without making changes.
+            The confirmation summary lists requested roles, principals, and effective scopes.
             Authorized users can view selected data in the operations experience and VS Code.
             Viewing live data sends data through Azure Event Grid, uses cluster resources,
             and may increase Azure spend.
@@ -2543,6 +2546,7 @@ def load_iotops_help():
             Raises the Event Grid namespace's per-identity MQTT session limit
             (topicSpacesConfiguration.maximumClientSessionsPerAuthenticationName) to 10 when
             it is lower, including the default of 1. Limits of 10 or higher are preserved.
+            A lower limit is rechecked after confirmation before updating the namespace.
             This namespace-wide setting applies separately to every authentication identity,
             including identities used by other applications. Updating it requires
             Microsoft.EventGrid/namespaces/write permission, even with --skip-ra.
