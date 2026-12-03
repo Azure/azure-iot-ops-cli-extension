@@ -1875,7 +1875,7 @@ def test_yaml_parallel_qualification_requires_all_gates_and_no_default_publicati
     assert [step["checkout"] for step in job["steps"] if "checkout" in step] == ["none"]
     index = next(step for step in job["steps"] if "${{ if parameters.createIndexPr }}" in step)
     assert " index " in json.dumps(index)
-    assert "ReleaseGitHubToken" not in json.dumps(template["stages"][:-1])
+    assert "IndexPrGitHubPat" not in json.dumps(template["stages"][:-1])
     assert "aziotops_release_publish" not in json.dumps(template["stages"][:-1])
     assert stages["Publish"]["variables"][0] == {"group": "aziotops_release_publish"}
     assert "Plan" not in json.dumps(root) + json.dumps(template)
@@ -1900,8 +1900,9 @@ def test_yaml_parallel_qualification_requires_all_gates_and_no_default_publicati
     }
     upload_index = next(i for i, step in enumerate(job["steps"]) if "${{ if parameters.uploadWheelToBlob }}" in step)
     assert job["steps"][upload_index]["${{ if parameters.uploadWheelToBlob }}"] == [upload["steps"][-1]]
-    assert job["steps"][upload_index + 1]["displayName"] == "Stage draft or publish release"
-    assert job["steps"][upload_index + 1].get("condition", "succeeded()") == "succeeded()"
+    assert job["steps"][upload_index + 1]["displayName"] == "Mint GitHub App token"
+    assert job["steps"][upload_index + 2]["displayName"] == "Stage draft or publish release"
+    assert job["steps"][upload_index + 2].get("condition", "succeeded()") == "succeeded()"
     storage = upload_steps[0]
     assert storage["inputs"]["azureSubscription"] == "sc-cli-release-storage"
     assert "release-tooling/release_pipeline.py" in storage["inputs"]["inlineScript"]
@@ -1938,6 +1939,43 @@ def test_yaml_parallel_qualification_requires_all_gates_and_no_default_publicati
     assert compatibility.index('cd "$COMPAT_ROOT/azure-cli-extensions"') < compatibility.index("azdev linter ")
     assert "--min-severity medium" in compatibility
     assert "cp .pylintrc" not in compatibility and "cp linter_exclusions.yml" not in compatibility
+
+
+def test_publish_uses_a_scoped_github_app_token_and_revokes_it():
+    steps = yaml.safe_load((ROOT / ".azure-devops/templates/release-stages.yml").read_text(encoding="utf-8"))[
+        "stages"][-1]["${{ if in(parameters.mode, 'Draft', 'Release') }}"][0]["jobs"][0]["steps"]
+    names = [step.get("displayName") for step in steps]
+    assert names.count("Stage draft or publish release") == 1
+    mint = steps[names.index("Mint GitHub App token")]
+    publish = steps[names.index("Stage draft or publish release")]
+    revoke = steps[names.index("Revoke GitHub App token")]
+    assert names.index("Mint GitHub App token") + 1 == names.index("Stage draft or publish release")
+    assert names.index("Retain publication receipt in task logs") < names.index("Revoke GitHub App token")
+    assert mint["task"] == "AzureCLI@2"
+    assert mint["inputs"]["azureSubscription"] == "sc-cli-release-storage"
+    assert mint["inputs"]["visibleAzLogin"] is False
+    assert mint.get("condition", "succeeded()") == "succeeded()"
+    assert mint["env"] == {
+        "APP_CLIENT_ID": "$(ReleaseAppClientId)", "KV_NAME": "$(ReleaseAppKeyVault)",
+        "KV_KEY": "$(ReleaseAppKeyName)",
+    }
+    script = mint["inputs"]["inlineScript"]
+    owner, name = release.REPOSITORY.split("/")
+    assert f"$api/repos/{owner}/{name}/installation" in script
+    assert '-d \'{"repositories":["' + name + '"],"permissions":{"contents":"write","workflows":"write"}}\'' in script
+    assert '/sign?api-version=7.4"' in script and '"alg":"RS256"' in script
+    assert "##vso[task.setvariable variable=GitHubAppToken;issecret=true]$tok" in script
+    assert "set -x" not in script and "IndexPrGitHubPat" not in json.dumps(mint)
+    assert publish["env"]["RELEASE_GITHUB_TOKEN"] == "$(GitHubAppToken)"
+    assert revoke["condition"] == "always()"
+    assert revoke["env"] == {"GH_APP_TOKEN": "$(GitHubAppToken)"}
+    assert "-X DELETE" in revoke["bash"] and "https://api.github.com/installation/token" in revoke["bash"]
+    assert "|| true" not in revoke["bash"] and "for attempt in 1 2 3" in revoke["bash"]
+    assert "204|401) exit 0" in revoke["bash"]
+    assert "##vso[task.complete result=SucceededWithIssues;]" in revoke["bash"]
+    index = next(step for step in steps if "${{ if parameters.createIndexPr }}" in step)
+    assert index["${{ if parameters.createIndexPr }}"][0]["env"]["RELEASE_GITHUB_TOKEN"] == "$(IndexPrGitHubPat)"
+    assert "ReleaseGitHubToken" not in json.dumps(steps)
 
 
 def test_security_stages_verified_engine_before_scanning_without_reducing_coverage():
