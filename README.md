@@ -39,6 +39,24 @@ All k8s interaction commands include an optional `--context` param. If none is p
 
 Comprehensive documentation is available in the [Wiki](https://github.com/Azure/azure-iot-ops-cli-extension/wiki/Azure-IoT-Ops-Reference).
 
+### Cluster readiness checks
+
+`az iot ops init` does **not** run optional cluster readiness checks by default.
+Enable them with `--check-cluster` to check Arc configuration, Kubernetes version,
+and node architecture, allocatable CPU, and allocatable memory. The memory check requires
+`16G` (16 billion bytes) of **allocatable** memory, not hardware capacity or current
+free memory. Leaving readiness checks disabled can leave unsupported or under-resourced
+configurations undetected; it does not make the device a supported deployment target.
+
+The architecture readiness check accepts `amd64` and `arm64`. ARM64 support is for
+K3s on Ubuntu 24.04 starting with AIO 2607; passing this check does not validate
+the full operating system and Kubernetes support matrix. See the
+[supported environments](https://learn.microsoft.com/azure/iot-operations/deploy-iot-ops/overview-deploy#supported-environments).
+
+Other validations remain active, including resource provider registration and cluster
+health validation by default. Do not use the broader `--no-preflight` option just to
+skip readiness checks. `--check-cluster` is an `init` option, not a `create` option.
+
 ### Management actions on existing instances
 
 Management-actions enablement selects the newest CLI-supported stable API enabled for its
