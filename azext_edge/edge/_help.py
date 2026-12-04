@@ -2370,18 +2370,23 @@ def load_iotops_help():
             actions on assets through Event Grid MQTT broker integration.
 
             The operation configures resources across three domains:
-            - Event Grid Namespace: topic space, topic templates, and permission bindings.
+            - Event Grid Namespace: topic space and topic templates.
             - Device Registry Namespace: managed identity enablement and management endpoint config.
             - IoT Operations Instance: EG dataflow endpoint, dataflow graph, and response dataflow.
 
-            The command is idempotent. If a resource already exists, it is skipped. On partial failure,
+            The command is idempotent. Existing dataflows are skipped. On partial failure,
             re-run the command to reach the desired state.
+
+            Event Grid authorizes managed identities through Azure RBAC, so no permission
+            bindings are created. Re-running enable with the options used originally
+            removes the '$all' permission bindings created by earlier versions. Other
+            permission bindings and role assignments are not removed.
 
             By default, role assignments (Event Grid TopicSpaces Publisher and Subscriber) are created
             for both the ADR namespace MI and the dataflow authentication identity (AIO extension MI
             or the specified user-assigned MI) against the EG namespace before creating the
-            EG dataflow endpoint and dataflows. Role propagation may still delay connectivity;
-            command completion does not verify the request graph's MQTT subscription.
+            EG dataflow endpoint and dataflows. Role propagation may still delay connectivity.
+            Command completion does not verify the request graph's MQTT subscription.
             Use --skip-ra to skip role assignment creation, or --adr-role-ids / --ops-role-ids to
             provide custom role Ids. When skipping role assignments, ensure the identities already
             have the required access.
@@ -2438,6 +2443,9 @@ def load_iotops_help():
             Returns a structured summary with an overall enabled flag and per-domain detail
             sections. A domain that cannot be probed (e.g. missing ADR namespace ref) returns
             null for that section without blocking other domains from being checked.
+
+            Permission bindings are not required for enabled=true. A warning is shown
+            when '$all' permission bindings from earlier versions remain.
 
         examples:
         - name: Show management actions configuration for an instance.

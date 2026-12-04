@@ -68,7 +68,7 @@ Copy-Item .env.example.ps1 .env.ps1
 4. Creates a **device** with an inbound endpoint (protocol-specific)
 5. Creates an **asset** with a management group and action
 6. **Enables management actions** on the IoT Operations instance, which provisions:
-   - **Event Grid namespace**: topic space and permission bindings (pub/sub)
+   - **Event Grid namespace**: topic space and topic templates
    - **Device Registry namespace**: managed identity and management endpoint entry
    - **IoT Operations instance**: EG dataflow endpoint, dataflow graph, and response dataflow
    - **Role assignments** (unless `--skip-ra`): ADR namespace roles and dataflow identity roles
@@ -81,13 +81,29 @@ az iot ops mgmt-actions execute ...   # Invoke an action
 az iot ops mgmt-actions disable ...   # Teardown
 ```
 
-> **Tip:** Run `mgmt-actions show` first to confirm all sub-resources exist
+> **Tip:** Run `mgmt-actions show` and check that `enabled` is `true`
 > before attempting `execute`. The dataflow graph and response dataflow may
 > take a few seconds to reconcile after `enable` completes.
 
 ### Re-running the Script
 
 The script is idempotent — re-running it produces the same result.
+
+### Event Grid access and existing installations
+
+ADR and Dataflows use managed identities, which Event Grid authorizes through Azure RBAC, so `enable` creates no permission bindings. `--eg-client-group` is deprecated and ignored.
+
+Installations enabled by an earlier CLI without `--eg-client-group` can have legacy `$all` permission bindings for the instance. When `mgmt-actions show` finds them, it warns and prints the command that deletes just those bindings:
+
+```bash
+az resource delete --ids "<permission-binding-resource-id>" "<permission-binding-resource-id>"
+```
+
+Re-running `enable` with an upgraded CLI also removes them, but pass the same options used originally, because omitted options fall back to their defaults. Without the original `--mi-user-assigned`, the dataflow endpoint switches to the extension identity. Unless `--skip-ra` is passed, that identity gets the roles, and omitting the original `--adr-role-ids` or `--ops-role-ids` assigns any missing default roles. Without the original `--dataflow-profile`, enable looks in the default profile and tries to create the request graph and response dataflow there.
+
+Clients authorized only by those bindings lose access to the management action topics. The Activity Log records each deletion.
+
+Re-running enable keeps permission bindings for other client groups and all role assignments, and warns with a delete command for those bindings. `disable` removes both management-action bindings whatever their client group.
 
 ## Switching Protocols
 
@@ -99,8 +115,8 @@ a different protocol (e.g., ONVIF):
 3. Edit the **management groups JSON** in the `Asset + management group + action`
    section of the script to match your protocol's action shape
 
-The device and asset creation are protocol-agnostic;
-only the inbound endpoint command and management groups payload differ by protocol.
+The device and asset creation are protocol-agnostic.
+Only the inbound endpoint command and management groups payload differ by protocol.
 
 ## Configuration Reference
 
