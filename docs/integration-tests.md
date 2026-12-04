@@ -58,6 +58,7 @@ There are, however, some prerequisites and caveats that users should be made awa
   - `parallel`: Whether tests run in parallel (default: true)
   - `manual_only`: Whether explicit selection is required (excluded from default/scheduled runs)
   - `env`: Custom environment variables for the scenario
+  - `shards`: ADO only; named groups of test files, each run on its own cluster (see below)
 
   ##### **Selecting Scenarios**
 
@@ -120,6 +121,32 @@ The cluster version is not used to select connector metadata. Results reflect co
 with the CLI's preview target, not a guarantee of compatibility with an older installed runtime;
 live API and connector compatibility must be verified separately.
 
+For internal upgrade validation, `--ops-train integration` or `--ops-train dev` may
+change the deployment train within the installed runtime channel. `--ops-version`
+is optional: without it, the CLI uses its bundled target without downgrading an
+installed newer version. Use an explicit version to target an unbundled main build,
+for example `--ops-version 1.6.999-main.20261114.12 --ops-train dev`.
+`--force` bypasses GA version compatibility checks, not GA/preview boundaries.
+Dev builds use the GA upgrade profile; integration builds retain their GA or preview
+classification. This does not grant Public Preview capabilities to dev builds or
+qualify a production upgrade path.
+Preview boundaries, cluster readiness, foundation compatibility and manual upgrade
+ownership (`autoUpgradeMinorVersion=false`) remain enforced.
+Changing the AIO release train requires manual ownership even when the installed
+version is unchanged; `--force` does not bypass this requirement. Configuration-only
+updates and reapplying the same train do not transfer upgrade ownership.
+
+For opt-in live GA-to-dev and dev-to-dev validation, use a dedicated Public Azure
+GA instance with automatic upgrades disabled. Set `azext_edge_instance`,
+`azext_edge_rg`, and `azext_edge_internal_upgrade_versions` to two published,
+ascending dev versions separated by a comma. Leave `azext_edge_runtime_channel`
+and `azext_edge_upgrade_args` unset and run
+`tox -e python-upgrade-int -- -k test_internal_dev_upgrades`
+using the existing wheel/SHA256 inputs. The test upgrades the same
+instance twice and verifies each installed version/train and readiness.
+It intentionally leaves the instance on the second dev build; do not use a
+shared GA/preview qualification instance. Ordinary runs skip this test.
+
 #### Workload identity scheduling
 
 Workload-identity jobs (`python-wlif-int`, the `trustbundle` scenario) do not use
@@ -145,6 +172,18 @@ tracks via the `ops-wlif-a386d5ea-ea90-441a-8263-d816368c84a1-ops-cli-int-test-r
 environment **Exclusive lock** (`TrustBundleLock`). Retain that environment check
 while any release-monitor track tests a pre-`--secret-sync-name` wheel. Distinct
 resource names do not isolate subscription quotas, throttling, or scheduled cleanup.
+The dev Branch Health `TrustBundle` stage tests the current source, so it has no lock
+and runs beside the `Integration` stage.
+
+ADO splits `trustbundle` into the `shards` listed in `test-scenarios.yml`. Each shard
+and channel is its own job and cluster (for example `trustbundle_stable_client_py313`),
+and runs only its files, in the listed order. Every `require_wlif_setup` file must be
+in exactly one shard. In a shard job, a skipped scenario test fails the job, unless it
+is a reviewed release-monitor exclusion. The runner also creates one Key Vault and one
+user-assigned identity per shard job, passes them as `azext_edge_kv` and
+`azext_edge_user_assigned_mi_id`, then deletes and purges them in cleanup. The first
+shard runs the full smoke suite; the other shards run `check` and the SecretStore
+support bundle. GitHub workflows ignore `shards` and still run `trustbundle` as one job.
 
 Each integration attempt remains responsible for cleaning its own resources.
 Scenario teardown skips its fallback Azure CLI login only when an offline proof
@@ -245,7 +284,7 @@ commit ID. Product bytes are never patched. Published-release rules remain commi
 pytest additionally checks their receipt exclusions against those existing rules.
 
 Dry run performs acquisition/build/lint/unit without Azure integration. Integration mode
-additionally gates native scenarios, serialized Trust Bundle and final evidence on the
+additionally gates native scenarios, sharded Trust Bundle and final evidence on the
 selected source's lint/unit results. Fixed wrappers expose mode, Python and applicable
 Public region controls, never source/cloud/runtime overrides. Existing manual pipeline
 164 remains available for PR/ad-hoc source. Release Health support slots `v1/v2/v3/preview`
@@ -256,7 +295,7 @@ Definition setup requires authorizing the existing `iotupx-ops-integration` pool
 and Public's existing shared Trust Bundle environment/exclusive lock. Profiles reuse
 the current subscriptions and resource groups, including Fairfax's `v1` group. No new
 secret variables are required. The reviewed Public daily schedules and held Fairfax
-plans are listed in [Contributing](../CONTRIBUTING.md#released-version-monitors).
+plans are defined in the `.azure-devops/release-monitor*.yml` and `branch-health*.yml` wrappers.
 Retain all run artifacts through retries.
 Health-only definitions use repository property `reportBuildStatus: 'false'`: results
 remain in ADO/the dashboard instead of attaching health status to the automation commit.

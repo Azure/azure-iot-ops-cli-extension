@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import tarfile
 from unittest.mock import Mock
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 from zipfile import ZipFile
 
@@ -39,6 +40,8 @@ def branch_selection(branch, monitor, mocker, tmp_path, cloud="public", track="g
     mocker.patch.object(branch.subprocess, "run", return_value=Mock(stdout=f"{SOURCE}\trefs/heads/dev\n"))
     mocker.patch.object(monitor, "download", return_value=b'VERSION = "2.12.0b1"\n')
     runtime = profile("1.5.45", cloud)
+    if cloud == "fairfax":
+        runtime["template"] = monitor.TEMPLATE.format("")
     if track == "preview":
         runtime = {**runtime, "train": "preview", "template": monitor.TEMPLATE.format("_preview")}
     mocker.patch.object(monitor, "runtime_profile", return_value=runtime)
@@ -198,9 +201,16 @@ def test_fixed_branch_wrappers_cannot_override_source_cloud_or_runtime():
         assert bool(pipeline["schedules"]) == (definition["cloud"] == "public")
         assert "Runtime" not in definition["name"]
     template = yaml.safe_load((ROOT / ".azure-devops/templates/branch-health-stages.yml").read_text())
+    checks = next(item for item in template["stages"] if "${{ each check in split('Lint,Unit', ',') }}" in item)
+    check = checks["${{ each check in split('Lint,Unit', ',') }}"][0]
+    assert check["${{ if eq(check, 'Unit') }}"]["dependsOn"] == ["Build", "Lint"]
+    assert check["${{ else }}"]["dependsOn"] == "Build"
     live = template["stages"][-1]["${{ if eq(parameters.mode, 'Integration tests') }}"]
-    for stage in live:
-        assert {"Build", "Lint", "Unit"} <= set(stage["dependsOn"])
+    stages = {stage["stage"]: stage for stage in live}
+    for name in ("Integration", "TrustBundle"):
+        assert stages[name]["dependsOn"] == ["Build", "Lint"]
+        assert "dependencies.Unit" not in stages[name].get("condition", "")
+    assert {"Build", "Lint", "Unit", "Integration", "TrustBundle"} <= set(stages["Results"]["dependsOn"])
     integration = live[0]["jobs"][0]["parameters"]
     assert integration["monitor"] and integration["monitorKind"] == "branch"
 
@@ -664,6 +674,48 @@ def test_runtime_metadata_is_parsed_without_executing_release_code(monitor):
     assert monitor.parse_runtime_profile(source, "public") == profile("1.5.45")
     with pytest.raises(ValueError, match="stable bundled"):
         monitor.parse_runtime_profile(source.replace("'stable'", "'integration'"), "public")
+    shared = (
+        "{'VERSIONS': {'iotOperations': '1.5.82'}, 'TRAINS': {'iotOperations': 'integration'}, "
+        "'FAIRFAX_VERSIONS': {'iotOperations': '1.5.77'}, "
+        "'FAIRFAX_TRAINS': {'iotOperations': 'stable'}}"
+    )
+    assert monitor.parse_runtime_profile(
+        shared, "fairfax", template=monitor.TEMPLATE.format(""),
+    ) == {
+        "version": "1.5.77", "train": "stable", "milestone": "1.5",
+        "template": monitor.TEMPLATE.format(""),
+    }
+
+
+def test_fairfax_runtime_profile_falls_back_to_shared_template(monitor, mocker):
+    source = (
+        "{'VERSIONS': {'iotOperations': '1.5.82'}, 'TRAINS': {'iotOperations': 'integration'}, "
+        "'FAIRFAX_VERSIONS': {'iotOperations': '1.5.77'}, "
+        "'FAIRFAX_TRAINS': {'iotOperations': 'stable'}}"
+    )
+    download = mocker.patch.object(monitor, "download", side_effect=[
+        HTTPError("legacy", 404, "not found", None, None),
+        source.encode("utf-8"),
+    ])
+    assert monitor.runtime_profile("Azure/example", SOURCE, "fairfax") == {
+        "version": "1.5.77", "train": "stable", "milestone": "1.5",
+        "template": monitor.TEMPLATE.format(""),
+    }
+    assert [call.args[0].rsplit("/", 1)[-1] for call in download.call_args_list] == [
+        "template_fairfax.py", "template.py",
+    ]
+
+
+def test_fairfax_shared_fallback_distinguishes_missing_from_invalid_profile(monitor, mocker):
+    download = mocker.patch.object(monitor, "download")
+    missing = "{'VERSIONS': {'iotOperations': '1.4.99'}, 'TRAINS': {'iotOperations': 'stable'}}"
+    download.side_effect = [HTTPError("legacy", 404, "not found", None, None), missing.encode("utf-8")]
+    assert monitor.runtime_profile("Azure/example", SOURCE, "fairfax") is None
+
+    partial = "{'FAIRFAX_VERSIONS': {'iotOperations': '1.5.77'}}"
+    download.side_effect = [HTTPError("legacy", 404, "not found", None, None), partial.encode("utf-8")]
+    with pytest.raises(ValueError, match="unambiguous runtime profile"):
+        monitor.runtime_profile("Azure/example", SOURCE, "fairfax")
 
 
 def test_retry_retains_selection_and_rejects_missing_or_changed_history(monitor, manifest, tmp_path, mocker):

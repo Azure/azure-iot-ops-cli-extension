@@ -1921,6 +1921,13 @@ def load_iotops_help():
                       After the foundation layer has been installed the `az iot ops create` command should
                       be used to deploy an instance.
 
+                      Cluster readiness checks are off by default. Enable them with --check-cluster to
+                      check Arc configuration, Kubernetes version, and node architecture, allocatable CPU,
+                      and allocatable memory. Leaving these checks disabled can leave an unsuitable
+                      cluster undetected. Other pre-flight
+                      checks, including resource provider registration and cluster health validation,
+                      remain enabled by default.
+
                       Note: --*-config options allow override of default config settings.
 
                       The default config settings for secret store are:
@@ -2124,6 +2131,9 @@ def load_iotops_help():
                       and `az iot ops create`.
                       Version-pinned upgrades and repairs require `autoUpgradeMinorVersion=false`.
                       Disable Arc automatic upgrades explicitly before proceeding.
+                      A connectors.image.tag extension config override pins the OPC UA connector image
+                      independently of the AIO release. The command warns when this pin remains.
+                      Use --clear-connector-tag (--cct) to remove only this override during upgrade.
         examples:
         - name: Upgrade the instance with minimal inputs.
           text: >
@@ -2131,6 +2141,9 @@ def load_iotops_help():
         - name: Skip the confirmation prompt for instance upgrade. Useful for CI scenarios.
           text: >
             az iot ops upgrade --name myinstance -g myresourcegroup -y
+        - name: Clear an OPC UA connector image hotfix pin while upgrading, preserving unrelated settings.
+          text: >
+            az iot ops upgrade --name myinstance -g myresourcegroup --clear-connector-tag
         - name: Set extension config settings that apply should be during upgrade.
            To remove a setting provide the key with no value.
           text: >
@@ -2365,9 +2378,13 @@ def load_iotops_help():
             re-run the command to reach the desired state.
 
             By default, role assignments (Event Grid TopicSpaces Publisher and Subscriber) are created
-            for both the ADR namespace MI and the AIO extension MI against the EG namespace.
+            for both the ADR namespace MI and the dataflow authentication identity (AIO extension MI
+            or the specified user-assigned MI) against the EG namespace before creating the
+            EG dataflow endpoint and dataflows. Role propagation may still delay connectivity;
+            command completion does not verify the request graph's MQTT subscription.
             Use --skip-ra to skip role assignment creation, or --adr-role-ids / --ops-role-ids to
-            provide custom role Ids.
+            provide custom role Ids. When skipping role assignments, ensure the identities already
+            have the required access.
 
         examples:
         - name: Enable management actions for an instance using system managed identity.

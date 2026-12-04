@@ -3045,6 +3045,74 @@ class TestEnable:
 
         assert len(mocked_responses.calls) == 17
 
+    @pytest.mark.parametrize("use_uami", [False, True], ids=["extension-mi", "uami"])
+    def test_roles_assigned_before_dataflows(self, mocked_cmd, mocked_responses: responses, mocker, use_uami):
+        f = self._make_enable_fixtures()
+        mi_response = None
+        if use_uami:
+            mi_response = _build_uami_response(
+                _build_uami_resource_id(generate_random_string(), f["rg"]),
+                client_id="11111111-1111-1111-1111-111111111111",
+                tenant_id="22222222-2222-2222-2222-222222222222",
+            )
+        else:
+            mocker.patch.object(MgmtActions, "_resolve_dataflow_auth_identity", return_value="df-pid")
+        self._register_enable_mocks(mocked_responses, f, mi_response=mi_response)
+
+        def assert_roles_precede_dataflows(**kwargs):
+            requests = [call.request for call in mocked_responses.calls]
+            assert any(
+                request.method == responses.PATCH and "/Microsoft.DeviceRegistry/" in request.url
+                for request in requests
+            )
+            assert not any(
+                "/dataflowEndpoints/" in request.url or "/dataflowProfiles/" in request.url
+                for request in requests
+            )
+
+        mock_pm = mocker.patch(
+            "azext_edge.edge.providers.orchestration.mgmt_actions.PermissionManager"
+        ).return_value
+        mock_pm.apply_role_assignment.side_effect = assert_roles_precede_dataflows
+
+        result = MgmtActions(cmd=mocked_cmd).enable(
+            name=f["instance_name"],
+            resource_group_name=f["rg"],
+            eg_resource_id=f["eg_rid"],
+            mi_user_assigned=mi_response["id"] if mi_response else None,
+            wait_sec=0,
+        )
+
+        assert mock_pm.apply_role_assignment.call_count == 4
+        expected_principal = mi_response["properties"]["principalId"] if mi_response else "df-pid"
+        assert result["roleAssignments"]["dataflowIdentity"]["principalId"] == expected_principal
+        assert result["instance"]["requestDataflowGraph"]["name"] == f["graph_name"]
+        assert result["instance"]["responseDataflow"]["name"] == f["resp_name"]
+
+    def test_role_assignment_failure_prevents_dataflow_creation(self, mocked_cmd, mocker):
+        f = self._make_enable_fixtures()
+        mocker.patch.object(MgmtActions, "_resolve_dataflow_auth_identity", return_value="df-pid")
+        mock_pm = mocker.patch(
+            "azext_edge.edge.providers.orchestration.mgmt_actions.PermissionManager"
+        ).return_value
+        mock_pm.apply_role_assignment.side_effect = HttpResponseError(message="Authorization failed")
+
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
+            self._register_enable_mocks(rsps, f)
+            with pytest.raises(ValidationError, match="Failed to assign role"):
+                MgmtActions(cmd=mocked_cmd).enable(
+                    name=f["instance_name"],
+                    resource_group_name=f["rg"],
+                    eg_resource_id=f["eg_rid"],
+                    wait_sec=0,
+                )
+
+            assert not any(
+                "/dataflowEndpoints/" in call.request.url or "/dataflowProfiles/" in call.request.url
+                for call in rsps.calls
+            )
+        mock_pm.apply_role_assignment.assert_called_once()
+
     def test_skip_role_assignments(self, mocked_cmd, mocked_responses: responses, mocker):
         """When skip_role_assignments=True, roleAssignments key is absent from result."""
         f = self._make_enable_fixtures()

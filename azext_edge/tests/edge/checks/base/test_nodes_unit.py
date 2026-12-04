@@ -325,5 +325,39 @@ def test_check_nodes(mocked_node_client, kernel_version_check, storage_space_che
         assert result_node["status"] == "skipped" if control_plane_node else bool_to_status(overall_status)
 
 
+@pytest.mark.parametrize(
+    "mocked_node_client, expected_status",
+    [
+        (
+            [{
+                "architecture": architecture,
+                "operating_system": "linux",
+                "cpu": 4,
+                "memory": "16G",
+                "ephemeral-storage": "30G",
+            }],
+            expected_status,
+        )
+        for architecture, expected_status in [
+            ("amd64", "success"),
+            ("arm64", "success"),
+            ("riscv64", "error"),
+        ]
+    ],
+    ids=["amd64", "arm64", "unsupported-architecture"],
+    indirect=["mocked_node_client"],
+)
+def test_check_nodes_architecture(mocked_node_client, expected_status):
+    from azext_edge.edge.providers.check.base.node import check_nodes
+
+    result = check_nodes()
+    node_name = mocked_node_client.CoreV1Api().list_node.return_value.items[0].metadata.name
+    node_result = result["targets"][f"cluster/nodes/{node_name}"]["_all_"]
+
+    assert node_result["evaluations"][0]["status"] == expected_status
+    assert node_result["status"] == expected_status
+    assert result["status"] == expected_status
+
+
 def bool_to_status(status: bool):
     return "success" if status else "error"
