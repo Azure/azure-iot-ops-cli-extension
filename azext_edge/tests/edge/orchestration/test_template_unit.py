@@ -157,11 +157,11 @@ def test_template_blueprint(content: dict):
 
 EXTENSION_CONFIGS = {
     "enablement": [
-        (EXTENSION_TYPE_CM, "1.2.3", "stable"),
-        (EXTENSION_TYPE_SSC, "1.6.1", "stable"),
+        (EXTENSION_TYPE_CM, "1.3.0", "stable"),
+        (EXTENSION_TYPE_SSC, "1.7.1", "stable"),
     ],
     "instance": [
-        (EXTENSION_TYPE_OPS, "1.5.82", "stable"),
+        (EXTENSION_TYPE_OPS, "1.5.87", "stable"),
     ],
 }
 
