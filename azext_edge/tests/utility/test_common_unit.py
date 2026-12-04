@@ -5,21 +5,56 @@
 # ----------------------------------------------------------------------------------------------
 
 import string
+from io import StringIO
 from os import environ
 from typing import List, Tuple
 
 import pytest
+from azure.cli.core.azclierror import ValidationError
 
 from azext_edge.edge.util import (
     is_enabled_str,
     is_env_flag_enabled,
     parse_dot_notation,
     parse_kvp_nargs,
+    should_continue_prompt,
     upsert_by_discriminator,
     url_safe_random_chars,
 )
 
 from ..generators import generate_random_string
+
+
+@pytest.mark.parametrize("answer,expected", [("y\n", True), ("n\n", False)])
+def test_confirmation_uses_stderr(monkeypatch, capsys, caplog, answer, expected):
+    monkeypatch.setattr("sys.stdin", StringIO(answer))
+
+    assert should_continue_prompt(context="Test operation") is expected
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Continue?" in captured.err
+    assert ("Test operation cancelled." in caplog.text) is not expected
+
+
+def test_confirmation_eof_reports_yes_guidance(monkeypatch, capsys):
+    monkeypatch.setattr("sys.stdin", StringIO(""))
+
+    with pytest.raises(ValidationError, match="Re-run with --yes") as exc:
+        should_continue_prompt()
+
+    assert isinstance(exc.value.__cause__, EOFError)
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Continue?" in captured.err
+
+
+def test_confirmation_yes_does_not_read_stdin(monkeypatch, capsys):
+    monkeypatch.setattr("sys.stdin", StringIO(""))
+
+    assert should_continue_prompt(confirm_yes=True) is True
+    captured = capsys.readouterr()
+    assert captured.out == captured.err == ""
 
 
 @pytest.mark.parametrize("expected_count", [10, 5, 0, -1])
