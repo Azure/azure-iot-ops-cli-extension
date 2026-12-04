@@ -8,7 +8,7 @@ import json
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
-from azure.cli.core.azclierror import ValidationError
+from azure.cli.core.azclierror import InvalidArgumentValueError, ValidationError
 from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
 from knack.log import get_logger
 from rich.console import Console
@@ -28,7 +28,6 @@ from .common import (
     EG_TOPICSPACES_SUBSCRIBER_ROLE_ID,
     MGMT_ACTIONS_ADR_ENDPOINT_TYPE,
     MGMT_ACTIONS_DEFAULT_DATAFLOW_PROFILE,
-    MGMT_ACTIONS_DEFAULT_EG_CLIENT_GROUP,
     MGMT_ACTIONS_DEFAULT_MQTT_ENDPOINT,
     MGMT_ACTIONS_DEFAULT_REGISTRY_ENDPOINT,
     MGMT_ACTIONS_GRAPH_ARTIFACT,
@@ -63,6 +62,14 @@ def get_mgmt_actions_resource_name(purpose: str, instance_resource_id: str) -> s
 
     hash8 = url_safe_hash_phrase(instance_resource_id)[:8]
     return f"{MGMT_ACTIONS_RESOURCE_PREFIX}-{purpose}-{hash8}"
+
+
+def _validate_eg_client_group(client_group: Optional[str]) -> None:
+    if client_group is not None and (not client_group.strip() or client_group.strip() == "$all"):
+        raise InvalidArgumentValueError(
+            "--eg-client-group must name an explicit client group, not '$all' or an empty value. "
+            "Omit it to use managed identity access only."
+        )
 
 
 def _build_graph_rules_config(topic_prefix_regex: str) -> List[Dict]:
@@ -244,6 +251,8 @@ class MgmtActions(EventGridProviderBase):
         """
         from ...util.machinery import scoped_semver_import
 
+        _validate_eg_client_group(eg_client_group)
+
         if not CloudConfig(self.cmd).supports_eventgrid_mqtt:
             raise ValidationError(
                 "Management actions are not available in this cloud environment. This feature relies on "
@@ -335,10 +344,11 @@ class MgmtActions(EventGridProviderBase):
                     eg_client_group=eg_client_group,
                     **kwargs,
                 )
-                if permission_bindings_result.get("exists"):
-                    display.update_step(cat_eg, "Permission bindings", StepState.SKIPPED, "exists")
+                if permission_bindings_result.get("exists") and not permission_bindings_result.get("updated"):
+                    display.update_step(cat_eg, "Permission bindings", StepState.SKIPPED, "unchanged")
                 else:
-                    display.update_step(cat_eg, "Permission bindings", StepState.COMPLETE, "created")
+                    detail = "updated" if permission_bindings_result.get("updated") else "created"
+                    display.update_step(cat_eg, "Permission bindings", StepState.COMPLETE, detail)
 
             # ADR namespace — enable system MI + configure management endpoint
             display.update_step(cat_adr, "Managed identity", StepState.ACTIVE)
@@ -505,7 +515,8 @@ class MgmtActions(EventGridProviderBase):
         `instance` is never null (names are deterministic from instance resource ID).
         `eventGrid` is null when the management endpoint address is not discoverable.
         `deviceRegistryNamespace` is null when the instance has no ADR namespace ref.
-        `enabled` is True only when all sub-resources exist across all three areas.
+        `enabled` requires the topic space, ADR endpoint, and AIO resources.
+        Registered-client permission bindings are optional. Managed identities use RBAC.
         """
 
         analyzing_cats = {
@@ -597,8 +608,6 @@ class MgmtActions(EventGridProviderBase):
 
                         # Reconstruct deterministic resource names
                         ts_name = get_mgmt_actions_resource_name("ops", instance_resource_id)
-                        pub_name = get_mgmt_actions_resource_name("pub", instance_resource_id)
-                        sub_name = get_mgmt_actions_resource_name("sub", instance_resource_id)
 
                         rg = eg_ctx.resource_group_name
                         ns = eg_ctx.namespace_name
@@ -620,35 +629,8 @@ class MgmtActions(EventGridProviderBase):
                         except ResourceNotFoundError:
                             pass
 
-                        # Probe permission bindings — single GET each
-                        pub_exists = False
-                        pub_section: Dict[str, Any] = {"name": pub_name}
-                        try:
-                            pub_resource = self.eventgrid_mgmt_client.permission_bindings.get(
-                                resource_group_name=rg, namespace_name=ns, permission_binding_name=pub_name,
-                            )
-                            pub_exists = True
-                            pub_section["clientGroup"] = (
-                                pub_resource.get("properties", {}).get("clientGroupName", "")
-                            )
-                        except ResourceNotFoundError:
-                            pass
-
-                        sub_exists = False
-                        sub_section: Dict[str, Any] = {"name": sub_name}
-                        try:
-                            sub_resource = self.eventgrid_mgmt_client.permission_bindings.get(
-                                resource_group_name=rg, namespace_name=ns, permission_binding_name=sub_name,
-                            )
-                            sub_exists = True
-                            sub_section["clientGroup"] = (
-                                sub_resource.get("properties", {}).get("clientGroupName", "")
-                            )
-                        except ResourceNotFoundError:
-                            pass
-
-                        bindings_exist = pub_exists and sub_exists
-                        eg_all_exist = ts_exists and bindings_exist
+                        permission_bindings = self._get_eg_permission_bindings(eg_ctx, instance_resource_id)
+                        eg_all_exist = ts_exists
                         eg_section = {
                             "namespace": {
                                 "name": eg_ctx.namespace_name,
@@ -657,11 +639,7 @@ class MgmtActions(EventGridProviderBase):
                                 "mqttHostname": mqtt_hostname,
                             },
                             "topicSpace": topic_space_section,
-                            "permissionBindings": {
-                                "publisher": pub_section,
-                                "subscriber": sub_section,
-                                "exists": bindings_exist,
-                            },
+                            "permissionBindings": permission_bindings,
                         }
                     except ResourceNotFoundError:
                         logger.warning(
@@ -1362,6 +1340,32 @@ class MgmtActions(EventGridProviderBase):
             "exists": False,
         }
 
+    def _get_eg_permission_bindings(self, eg_ctx: EgNamespaceContext, instance_resource_id: str) -> Dict:
+        result: Dict = {}
+        for purpose, key in (("pub", "publisher"), ("sub", "subscriber")):
+            name = get_mgmt_actions_resource_name(purpose, instance_resource_id)
+            section: Dict[str, Any] = {"name": name, "exists": False}
+            try:
+                resource = self.eventgrid_mgmt_client.permission_bindings.get(
+                    resource_group_name=eg_ctx.resource_group_name,
+                    namespace_name=eg_ctx.namespace_name,
+                    permission_binding_name=name,
+                )
+                section["exists"] = True
+                section["clientGroup"] = resource["properties"]["clientGroupName"]
+            except ResourceNotFoundError:
+                pass
+            result[key] = section
+
+        if "$all" in (result["publisher"].get("clientGroup"), result["subscriber"].get("clientGroup")):
+            logger.warning(
+                "Legacy '$all' management-action bindings allow every registered MQTT client access. "
+                "Re-run 'az iot ops mgmt-actions enable' to remove them or replace them with "
+                "--eg-client-group naming an explicitly permitted group."
+            )
+        result["exists"] = result["publisher"]["exists"] and result["subscriber"]["exists"]
+        return result
+
     def _setup_eg_permission_bindings(
         self,
         eg_ctx: EgNamespaceContext,
@@ -1370,44 +1374,70 @@ class MgmtActions(EventGridProviderBase):
         eg_client_group: Optional[str] = None,
         **kwargs,
     ) -> Dict:
-        """Create or confirm publisher and subscriber permission bindings for the topic space.
+        """Reconcile optional registered-client grants and remove legacy '$all' bindings.
 
-        Uses GET-then-PUT for each binding to report accurate status. The client group
-        defaults to '$all' if not specified.
+        Managed identities use RBAC independently. With no requested group, preserve
+        existing explicit grants but do not create new registered-client access.
         """
-        client_group = eg_client_group or MGMT_ACTIONS_DEFAULT_EG_CLIENT_GROUP
         pub_name = get_mgmt_actions_resource_name("pub", instance_resource_id)
         sub_name = get_mgmt_actions_resource_name("sub", instance_resource_id)
 
         result: Dict = {}
         all_exists = True
+        updated = False
         for binding_name, permission, key in [
             (pub_name, "Publisher", "publisher"),
             (sub_name, "Subscriber", "subscriber"),
         ]:
             # Check if binding already exists
             try:
-                self.eventgrid_mgmt_client.permission_bindings.get(
+                existing = self.eventgrid_mgmt_client.permission_bindings.get(
                     resource_group_name=eg_ctx.resource_group_name,
                     namespace_name=eg_ctx.namespace_name,
                     permission_binding_name=binding_name,
                 )
-                logger.info(
-                    "Permission binding '%s' already exists on namespace '%s'.",
-                    binding_name,
-                    eg_ctx.namespace_name,
-                )
-                result[key] = {"name": binding_name, "clientGroup": client_group}
-                continue
             except ResourceNotFoundError:
-                all_exists = False
+                existing = None
 
-            # Create the permission binding
+            if eg_client_group is None:
+                if existing and existing["properties"]["clientGroupName"] == "$all":
+                    _graceful_delete(
+                        lambda: self.eventgrid_mgmt_client.permission_bindings.begin_delete(
+                            resource_group_name=eg_ctx.resource_group_name,
+                            namespace_name=eg_ctx.namespace_name,
+                            permission_binding_name=binding_name,
+                        ),
+                        resource_desc=f"legacy '$all' permission binding '{binding_name}'",
+                        **kwargs,
+                    )
+                    logger.warning(
+                        "Removed legacy '$all' management-action binding '%s'. "
+                        "Registered MQTT clients now require explicitly scoped permissions.",
+                        binding_name,
+                    )
+                    existing = None
+                    updated = True
+                result[key] = {
+                    "name": binding_name,
+                    "clientGroup": existing["properties"]["clientGroupName"] if existing else None,
+                    "exists": existing is not None,
+                }
+                continue
+
+            properties = {
+                "clientGroupName": eg_client_group,
+                "permission": permission,
+                "topicSpaceName": topic_space_name,
+            }
+            if existing and all(existing["properties"].get(field) == value for field, value in properties.items()):
+                result[key] = {"name": binding_name, "clientGroup": eg_client_group, "exists": True}
+                continue
+
+            all_exists = False
+            updated = updated or existing is not None
             binding_payload = {
                 "properties": {
-                    "clientGroupName": client_group,
-                    "permission": permission,
-                    "topicSpaceName": topic_space_name,
+                    **properties,
                     "description": (
                         f"Management actions {permission.lower()} binding " f"for topic space '{topic_space_name}'."
                     ),
@@ -1422,14 +1452,15 @@ class MgmtActions(EventGridProviderBase):
             )
             wait_for_terminal_state(poller, **kwargs)
             logger.info(
-                "Created permission binding '%s' (%s) on namespace '%s'.",
+                "Configured permission binding '%s' (%s) on namespace '%s'.",
                 binding_name,
                 permission,
                 eg_ctx.namespace_name,
             )
-            result[key] = {"name": binding_name, "clientGroup": client_group}
+            result[key] = {"name": binding_name, "clientGroup": eg_client_group, "exists": True}
 
         result["exists"] = all_exists
+        result["updated"] = updated
         return result
 
     def _setup_eg_dataflow_endpoint(  # pylint: disable=arguments-renamed
