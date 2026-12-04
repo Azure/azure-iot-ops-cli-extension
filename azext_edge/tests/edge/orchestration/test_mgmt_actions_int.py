@@ -565,6 +565,39 @@ def _list_topic_space_names(eg_resource_id: str) -> List[str]:
     return names
 
 
+def _create_legacy_bindings(
+    eg_resource_id: str, topic_space_name: str, binding_names: List[str], tracked_files: List[str]
+) -> None:
+    """Recreate the '$all' permission bindings that earlier versions of enable created."""
+    for binding_name, permission in zip(binding_names, ("Publisher", "Subscriber")):
+        url = (
+            f"{eg_resource_id}/permissionBindings/{binding_name}"
+            f"?api-version={DEFAULT_EVENTGRID_MGMT_API_VERSION.value}"
+        )
+        body = {"properties": {"clientGroupName": "$all", "permission": permission, "topicSpaceName": topic_space_name}}
+        # A body file keeps the shell from expanding '$all'.
+        body_file = create_file(
+            file_name=f"mgmt_actions_binding_{binding_name}.json",
+            module_file=__file__,
+            tracked_files=tracked_files,
+            content=json.dumps(body),
+        )
+        try:
+            run(f'az rest --method put --url "{url}" --body "@{body_file}"')
+        finally:
+            remove_file(body_file)
+
+        # The PUT is long-running, so wait for it before enable tries to delete the binding.
+        deadline = time() + 120
+        while True:
+            state = run(f'az rest --method get --url "{url}"')["properties"].get("provisioningState")
+            if state == "Succeeded":
+                break
+            assert state != "Failed", f"Permission binding '{binding_name}' failed to provision."
+            assert time() < deadline, f"Permission binding '{binding_name}' did not finish provisioning."
+            sleep(5)
+
+
 def _assert_sub_resources_exist(show_result: Dict) -> None:
     """Every sub-resource `show` reports should exist once enable has completed."""
     assert show_result["enabled"] is True, f"show reported disabled after enable: {show_result}"
@@ -587,7 +620,7 @@ def _assert_sub_resources_exist(show_result: Dict) -> None:
 @pytest.mark.mgmtactions
 @pytest.mark.serial
 @pytest.mark.parametrize("auth_mode", ["systemAssigned", "userAssigned"])
-def test_mgmt_actions_lifecycle(request, mgmt_actions_setup, auth_mode: str) -> None:
+def test_mgmt_actions_lifecycle(request, mgmt_actions_setup, tracked_files, auth_mode: str) -> None:
     """enable -> show -> execute -> disable, plus idempotency on both mutating commands.
 
     Runs once per dataflow endpoint auth mode, because the two differ in more
@@ -637,14 +670,16 @@ def test_mgmt_actions_lifecycle(request, mgmt_actions_setup, auth_mode: str) -> 
     endpoint_auth = enable_result["instance"]["dataflowEndpoint"]["authentication"]
     assert endpoint_auth["method"] == expected_method, f"unexpected endpoint auth: {endpoint_auth}"
 
-    # Permission bindings are created against the `$all` client group today.
-    # This block is expected to be removed alongside the binding creation itself.
-    assert enable_result["eventGrid"]["permissionBindings"]["publisher"]["name"]
-    assert enable_result["eventGrid"]["permissionBindings"]["subscriber"]["name"]
+    for key in ("publisher", "subscriber"):
+        binding = enable_result["eventGrid"]["permissionBindings"][key]
+        assert binding["exists"] is False
+        assert binding["clientGroup"] is None
 
     # --- Show reflects reality ---
     after_enable = run(f"az iot ops mgmt-actions show {common}")
     _assert_sub_resources_exist(after_enable)
+    for key in ("publisher", "subscriber"):
+        assert after_enable["eventGrid"]["permissionBindings"][key]["exists"] is False
 
     # --- Role assignments landed at Event Grid namespace scope ---
     # enable reports both principals it granted. Assert it claims the right
@@ -669,6 +704,25 @@ def test_mgmt_actions_lifecycle(request, mgmt_actions_setup, auth_mode: str) -> 
     # --- Enable is idempotent ---
     run(enable_command)
     _assert_sub_resources_exist(run(f"az iot ops mgmt-actions show {common}"))
+
+    # --- '$all' bindings from earlier versions can be removed directly or by re-running enable ---
+    binding_names = [
+        after_enable["eventGrid"]["permissionBindings"][key]["name"] for key in ("publisher", "subscriber")
+    ]
+    _create_legacy_bindings(eg_resource_id, topic_space_name, binding_names, tracked_files)
+    legacy = run(f"az iot ops mgmt-actions show {common}")["eventGrid"]["permissionBindings"]
+    assert all(legacy[key]["clientGroup"] == "$all" for key in ("publisher", "subscriber")), legacy
+    # The delete command the warnings print removes one, and enable removes the other.
+    run(f'az resource delete --ids "{eg_resource_id}/permissionBindings/{binding_names[0]}"')
+    partial = run(f"az iot ops mgmt-actions show {common}")["eventGrid"]["permissionBindings"]
+    assert partial["publisher"]["exists"] is False, partial
+    assert partial["subscriber"]["clientGroup"] == "$all", partial
+    # The deprecated option is still accepted and changes nothing.
+    run(f"{enable_command} --eg-client-group management-clients")
+    repaired = run(f"az iot ops mgmt-actions show {common}")
+    _assert_sub_resources_exist(repaired)
+    for key in ("publisher", "subscriber"):
+        assert repaired["eventGrid"]["permissionBindings"][key]["exists"] is False
 
     # --- Execute, the end to end proof ---
     execute_result = _execute_with_retry(

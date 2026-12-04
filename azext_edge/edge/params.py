@@ -1686,7 +1686,9 @@ def load_iotops_arguments(self, _):
         context.argument(
             "eg_client_group",
             options_list=["--eg-client-group"],
-            help="Client group for EG permission bindings. Default: $all.",
+            help="Deprecated and ignored. Management actions authorize managed identities through "
+            "Event Grid RBAC, so no permission bindings are created.",
+            deprecate_info=context.deprecate(target="--eg-client-group", hide=True),
         )
         context.argument(
             "adr_role_ids",
