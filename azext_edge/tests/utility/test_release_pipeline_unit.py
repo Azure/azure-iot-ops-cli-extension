@@ -50,7 +50,7 @@ def candidate(tmp_path, monkeypatch):
         "SYSTEM_JOBID": JOB,
         "BUILD_REPOSITORY_NAME": release.REPOSITORY, "RELEASE_SOURCE_BRANCH": "dev",
         "RELEASE_SOURCE_COMMIT": SOURCE, "RELEASE_MODE": "Release",
-        "RELEASE_CREATE_INDEX_PR": "false", "RELEASE_SKIP_INTEGRATION_TESTS": "false",
+        "RELEASE_SKIP_INTEGRATION_TESTS": "false",
         "RELEASE_UPLOAD_WHEEL_TO_BLOB": "false",
         "RELEASE_GITHUB_TOKEN": "offline-placeholder", "RELEASE_CHILD_BUILD_ID": "901",
         "OPS_RELEASE_BUILD_ID": "0", "RELEASE_REGION": "westus2",
@@ -184,23 +184,14 @@ def test_source_branch_names_follow_git_syntax_without_release_naming_rules(valu
     assert release.branch(expected) == expected
 
 
-@pytest.mark.parametrize("mode", ["Validate", "Draft"])
-def test_nonrelease_modes_cannot_request_index_submission(candidate, monkeypatch, mode):
-    monkeypatch.setenv("RELEASE_MODE", mode)
-    monkeypatch.setenv("RELEASE_CREATE_INDEX_PR", "True")
-    with pytest.raises(ValueError, match="requires Release"):
-        release.release_options()
-    release.github.assert_not_called()
-
-
 def test_release_defaults_to_validate_and_rejects_removed_plan(candidate, monkeypatch):
     monkeypatch.delenv("RELEASE_MODE")
     monkeypatch.delenv("RELEASE_UPLOAD_WHEEL_TO_BLOB")
-    assert release.release_options() == ("Validate", False)
+    assert release.release_options() == "Validate"
     assert release.upload_wheel_to_blob() is False
     for mode in ("Validate", "Draft", "Release"):
         monkeypatch.setenv("RELEASE_MODE", mode)
-        assert release.release_options() == (mode, False)
+        assert release.release_options() == mode
     for mode in ("Plan", "Upload wheel only", "upload wheel only", "Upload", "", "$(mode)"):
         monkeypatch.setenv("RELEASE_MODE", mode)
         with pytest.raises(ValueError, match="Invalid release mode"):
@@ -948,15 +939,6 @@ def test_blob_summary_escapes_attachment_path_and_preserves_encoded_wheel_link(s
     assert f"[Verified wheel]({url})" in receipt.with_suffix(".md").read_text()
 
 
-def test_release_defaults_to_github_only(candidate, monkeypatch, tmp_path):
-    directory, _ = candidate
-    monkeypatch.delenv("RELEASE_CREATE_INDEX_PR")
-    assert release.release_options() == ("Release", False)
-    with pytest.raises(ValueError, match="explicit createIndexPr"):
-        release.index_pull_request(directory, tmp_path / "receipt", tmp_path / "work", tmp_path / "prepared")
-    release.github.assert_not_called()
-
-
 @pytest.mark.parametrize("value", ["", "yes", "1", "$(skipIntegrationTests)"])
 def test_invalid_waiver_is_not_silently_disabled(candidate, monkeypatch, value):
     monkeypatch.setenv("RELEASE_SKIP_INTEGRATION_TESTS", value)
@@ -1388,7 +1370,6 @@ def test_qualification_preserves_provenance_and_parent_reverifies_bytes(candidat
 def test_publication_without_index_credentials_reuses_exact_release(candidate, monkeypatch, tmp_path):
     directory, value = candidate
     owned_release(value)
-    monkeypatch.delenv("INDEX_FORK_REPOSITORY", raising=False)
     monkeypatch.setattr(release, "tag_commit", Mock(return_value=SOURCE))
     monkeypatch.setattr(release, "find_release", Mock(return_value=public_release(value)))
     network = Mock(return_value=public_release(value))
@@ -1768,33 +1749,6 @@ def test_ownership_attachment_file_is_never_overwritten(candidate, tmp_path):
     release.attach_publication_receipt.assert_not_called()
 
 
-def test_index_rejects_draft_before_fork_access(candidate, monkeypatch, tmp_path):
-    directory, value = candidate
-    monkeypatch.setenv("RELEASE_CREATE_INDEX_PR", "True")
-    prepared = release.read(tmp_path / "publication.json")
-    release.write(tmp_path / "receipt", {
-        "candidate": value, "wheelUrl": prepared["indexEntry"]["downloadUrl"], "tag": "v2.0.0b1", "release": 10,
-    })
-    monkeypatch.setattr(release, "find_release", Mock(return_value=public_release(value, draft=True)))
-    with pytest.raises(ValueError, match="public release"):
-        release.index_pull_request(directory, tmp_path / "receipt", tmp_path / "index", tmp_path / "publication.json")
-    release.github.assert_not_called()
-
-
-@pytest.mark.parametrize("existing", [False, True])
-def test_index_append_preserves_unrelated_entries_and_supports_first_ops_release(existing):
-    before = {"extensions": {"other": [{"metadata": {"version": "1.0"}}]}}
-    if existing:
-        before["extensions"]["azure-iot-ops"] = [{"metadata": {"version": "1.0"}}]
-    after = deepcopy(before)
-    entry = {"metadata": {"version": "2.0"}}
-    after["extensions"].setdefault("azure-iot-ops", []).append(entry)
-    release.verify_index_change(before, after, entry)
-    after["extensions"]["other"] = []
-    with pytest.raises(ValueError):
-        release.verify_index_change(before, after, entry)
-
-
 @pytest.mark.parametrize("dependency_failure", [False, True])
 def test_unit_dependency_versions_are_logged_before_checking(monkeypatch, tmp_path, dependency_failure):
     env = {"PIP_INDEX_URL": "authenticated-test-feed"}
@@ -1827,11 +1781,8 @@ def test_yaml_parallel_qualification_requires_all_gates_and_no_default_publicati
     parameters = {item["name"]: item for item in root["parameters"]}
     order = [item["name"] for item in root["parameters"]]
     region_index = order.index("clusterRegion")
-    assert order[region_index + 1:region_index + 4] == [
-        "uploadWheelToBlob", "skipIntegrationTests", "createIndexPr",
-    ]
+    assert order[region_index + 1:] == ["uploadWheelToBlob", "skipIntegrationTests"]
     assert parameters["mode"]["default"] == "Validate"
-    assert parameters["createIndexPr"]["default"] is False
     assert parameters["uploadWheelToBlob"]["default"] is False
     assert parameters["skipIntegrationTests"]["default"] is False
     assert parameters["mode"]["values"] == ["Validate", "Draft", "Release"]
@@ -1873,9 +1824,6 @@ def test_yaml_parallel_qualification_requires_all_gates_and_no_default_publicati
     assert job["templateContext"]["type"] == "releaseJob"
     assert job["templateContext"]["isProduction"] is True
     assert [step["checkout"] for step in job["steps"] if "checkout" in step] == ["none"]
-    index = next(step for step in job["steps"] if "${{ if parameters.createIndexPr }}" in step)
-    assert " index " in json.dumps(index)
-    assert "IndexPrGitHubPat" not in json.dumps(template["stages"][:-1])
     assert "aziotops_release_publish" not in json.dumps(template["stages"][:-1])
     assert stages["Publish"]["variables"][0] == {"group": "aziotops_release_publish"}
     assert "Plan" not in json.dumps(root) + json.dumps(template)
@@ -1920,9 +1868,6 @@ def test_yaml_parallel_qualification_requires_all_gates_and_no_default_publicati
         assert 'if [ ! -s "$RELEASE_RECEIPT" ]' in receipt["bash"]
         assert "task.logissue type=error" in receipt["bash"] and "exit 1" in receipt["bash"]
         assert receipt.get("condition", "succeeded()") == "succeeded()"
-    assert next(i for i, step in enumerate(job["steps"]) if "task.uploadfile" in step.get("bash", "")) < next(
-        i for i, step in enumerate(job["steps"]) if "${{ if parameters.createIndexPr }}" in step
-    )
     preparation = next(step for step in stages["Build"]["jobs"][0]["steps"]
                        if "${{ if and(eq(parameters.mode, 'Validate'), parameters.uploadWheelToBlob) }}" in step)
     assert "prepare-upload" in json.dumps(preparation)
@@ -1973,9 +1918,22 @@ def test_publish_uses_a_scoped_github_app_token_and_revokes_it():
     assert "|| true" not in revoke["bash"] and "for attempt in 1 2 3" in revoke["bash"]
     assert "204|401) exit 0" in revoke["bash"]
     assert "##vso[task.complete result=SucceededWithIssues;]" in revoke["bash"]
-    index = next(step for step in steps if "${{ if parameters.createIndexPr }}" in step)
-    assert index["${{ if parameters.createIndexPr }}"][0]["env"]["RELEASE_GITHUB_TOKEN"] == "$(IndexPrGitHubPat)"
+    assert names[-1] == "Revoke GitHub App token"
     assert "ReleaseGitHubToken" not in json.dumps(steps)
+
+
+def test_index_pr_automation_is_removed(monkeypatch):
+    yaml_text = "".join(
+        (ROOT / path).read_text(encoding="utf-8")
+        for path in (".azure-devops/release.yml", ".azure-devops/templates/release-stages.yml")
+    )
+    for removed in ("createIndexPr", "RELEASE_CREATE_INDEX_PR", "IndexPrGitHubPat", "INDEX_FORK_REPOSITORY"):
+        assert removed not in yaml_text
+    assert not hasattr(release, "index_pull_request")
+    monkeypatch.setattr(sys, "argv", ["release_pipeline.py", "index"])
+    with pytest.raises(SystemExit) as caught:
+        release.main()
+    assert caught.value.code == 2
 
 
 def test_security_stages_verified_engine_before_scanning_without_reducing_coverage():
