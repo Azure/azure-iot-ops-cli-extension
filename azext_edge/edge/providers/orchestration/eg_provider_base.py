@@ -38,6 +38,7 @@ class EgNamespaceContext(NamedTuple):
     resource_group_name: str
     namespace_name: str
     mqtt_hostname: str
+    max_client_sessions_per_auth_name: int = 1
 
 
 def graceful_delete(begin_delete_fn: Callable, resource_desc: str, **kwargs) -> None:
@@ -159,6 +160,9 @@ class EventGridProviderBase(Queryable):
             resource_group_name=eg_resource_group,
             namespace_name=eg_name,
             mqtt_hostname=mqtt_hostname,
+            max_client_sessions_per_auth_name=topic_spaces_config.get(
+                "maximumClientSessionsPerAuthenticationName", 1,
+            ),
         )
 
     def _discover_eg_context(self, endpoint_entry: Optional[Dict]) -> Optional[EgNamespaceContext]:

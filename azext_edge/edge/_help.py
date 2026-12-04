@@ -2535,6 +2535,24 @@ def load_iotops_help():
             - Device Registry Namespace: the outbound identity and the per-instance observability
               endpoint entry (keyed by the instance's custom location).
 
+            Prompts for confirmation before making changes; use --yes for automation.
+            The prompt is written to stderr. If confirmation input is unavailable, the
+            command fails with guidance to use --yes, without making changes.
+            The confirmation summary lists requested roles, principals, and effective scopes.
+            Authorized users can view selected data in the operations experience and VS Code.
+            Viewing live data sends data through Azure Event Grid, uses cluster resources,
+            and may increase Azure spend.
+
+            Raises the Event Grid namespace's per-identity MQTT session limit
+            (topicSpacesConfiguration.maximumClientSessionsPerAuthenticationName) to 10 when
+            it is lower, including the default of 1. Limits of 10 or higher are preserved.
+            A lower limit is rechecked after confirmation before updating the namespace.
+            This namespace-wide setting applies separately to every authentication identity,
+            including identities used by other applications. Updating it requires
+            Microsoft.EventGrid/namespaces/write permission, even with --skip-ra.
+            The additional allowance does not replace cleanup of abandoned live data sessions
+            or guarantee ten concurrent viewing sessions when identities are shared.
+
             The command is idempotent. Re-running converges to the desired state without
             overwriting unrelated entries. Sets namespace observability enabled to true and adds
             the instance's observability endpoint entry. Per-instance enablement is determined
@@ -2576,6 +2594,10 @@ def load_iotops_help():
           text: >
             az iot ops live-data enable --instance myinstance -g myresourcegroup
             --eg-resource-id $EG_NAMESPACE_RESOURCE_ID
+        - name: Enable Live Data without a confirmation prompt.
+          text: >
+            az iot ops live-data enable --instance myinstance -g myresourcegroup
+            --eg-resource-id $EG_NAMESPACE_RESOURCE_ID --yes
         - name: Enable Live Data using a user-assigned managed identity for outbound auth.
           text: >
             az iot ops live-data enable --instance myinstance -g myresourcegroup
@@ -2606,6 +2628,12 @@ def load_iotops_help():
         type: command
         short-summary: Disable Live Data for an IoT Operations instance.
         long-summary: |
+            Prompts for confirmation before deleting resources; use --yes for automation.
+            Users lose live data access in the operations experience and VS Code, and
+            active sessions stop receiving data. Assets, devices, unrelated data flows,
+            shared namespaces, and other instances' live data configuration are preserved.
+            The Event Grid namespace's per-identity MQTT session limit is not reduced.
+
             Tears down the dedicated dataflow profile, the EG dataflow endpoint, and the
             observability topic space, then removes this instance's observability endpoint
             entry from the Device Registry namespace last so an interrupted disable can be
