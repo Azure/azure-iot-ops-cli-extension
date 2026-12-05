@@ -23,10 +23,10 @@ PREVIEW_PROFILE: Optional[RuntimeProfile] = RuntimeProfile(
     channel=RuntimeChannel.PREVIEW,
     release="prev2612",
     source_ref="preview/v1.6.x/2612",
-    source_commit="94ad9f812b962343275bd3610d744b494defa2ef",
+    source_commit="f54eb6c093b1dc64e4a5b810767553a3add7e2ff",
     instance_blueprint=TEMPLATE_BLUEPRINT_INSTANCE_PREVIEW,
     opcua_connector_version="1.6.1-preview.4",
-    iotops_api_version=IoTOpsMgmtApiVersion.V20261101_preview.value,
+    iotops_api_version=IoTOpsMgmtApiVersion.V20261201_preview.value,
 )
 QUALIFICATION_IDENTITIES: Tuple[RuntimeIdentity, ...] = ()
 # Keep the last separately bundled Fairfax runtime upgradeable without --force.
@@ -62,7 +62,7 @@ def get_runtime_catalog(cloud_name: str = CLOUD_AZURE_PUBLIC) -> RuntimeProfileC
         channel=RuntimeChannel.STABLE,
         release=str(AIO_RELEASE),
         source_ref="releases/v1.5.x/2612",
-        source_commit="3542da1961157e38ccac600f88cbd2ca127c4faa",
+        source_commit="5b8b0a7de080c3b8476798081e03e5889570af4a",
         instance_blueprint=TEMPLATE_BLUEPRINT_INSTANCE,
         opcua_connector_version=OPCUA_CONNECTOR_VERSION,
     )

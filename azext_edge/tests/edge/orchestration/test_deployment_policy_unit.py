@@ -41,8 +41,8 @@ FF_CONFIGURATION = {
     "Azure.Cluster.Cloud": "AZUREUSGOVERNMENTCLOUD",
 }
 FF_FOUNDATION = {
-    "certManager": {"version": "1.2.3", "train": "stable"},
-    "secretStore": {"version": "1.6.1", "train": "stable"},
+    "certManager": {"version": "1.3.0", "train": "stable"},
+    "secretStore": {"version": "1.7.1", "train": "stable"},
 }
 
 
@@ -74,7 +74,7 @@ def test_ff_targets_are_isolated_from_public_and_preview_blueprints():
         if cloud_name == "AzureUSGovernment":
             assert targets.get_extension_versions() == FF_FOUNDATION
             assert FF_CONFIGURATION.items() <= configuration.items()
-            assert instance["variables"]["FAIRFAX_VERSIONS"]["iotOperations"] == "1.5.77"
+            assert instance["variables"]["FAIRFAX_VERSIONS"]["iotOperations"] == "1.5.87"
         else:
             assert enablement["variables"]["VERSIONS"] == public_variables["VERSIONS"]
             assert enablement["variables"]["TRAINS"] == public_variables["TRAINS"]
@@ -287,7 +287,7 @@ def test_unmapped_ff_stable_baseline_preserves_internal_compatibility_bypass(ff_
     ops = next(ext for ext in state.extension_upgrades if ext.moniker == EXTENSION_MONIKER_OPS)
     patch = ops.get_patch()["properties"]
     if version != "9.9.9":
-        assert patch["version"] == "1.5.77"
+        assert patch["version"] == "1.5.87"
     else:
         assert "version" not in patch
     assert FF_CONFIGURATION.items() <= patch["configurationSettings"].items()
@@ -303,7 +303,7 @@ def test_last_bundled_ff_baseline_is_mapped_without_force(ff_upgrade_manager):
     )
     state = manager.analyze_cluster()
     ops = next(ext for ext in state.extension_upgrades if ext.moniker == EXTENSION_MONIKER_OPS)
-    assert ops.get_patch()["properties"]["version"] == "1.5.77"
+    assert ops.get_patch()["properties"]["version"] == "1.5.87"
 
 
 @pytest.mark.parametrize("force", [False, True])
@@ -407,9 +407,9 @@ def test_policy_consumes_generated_inputs_and_returns_private_copies(mocker):
 
 
 def test_bundled_ff_inputs_share_public_release_source():
-    assert TEMPLATE_BLUEPRINT_ENABLEMENT.commit_id == "20732e555262fa50ca91302e0d7a4553af4dec99"
-    assert TEMPLATE_BLUEPRINT_INSTANCE.commit_id == "3542da1961157e38ccac600f88cbd2ca127c4faa"
+    assert TEMPLATE_BLUEPRINT_ENABLEMENT.commit_id == "bfeb0537c6edc98912c37f7dec8d28f47f77e7f0"
+    assert TEMPLATE_BLUEPRINT_INSTANCE.commit_id == "d41da0d8a6a4d4ecf61e92cd6850e04a77e249a4"
     variables = TEMPLATE_BLUEPRINT_INSTANCE.content["variables"]
-    assert variables["FAIRFAX_VERSIONS"] == {"iotOperations": "1.5.77"}
+    assert variables["FAIRFAX_VERSIONS"] == {"iotOperations": "1.5.87"}
     assert variables["FAIRFAX_TRAINS"] == {"iotOperations": "stable"}
-    assert variables["VERSIONS"]["connectors"] == "1.5.103"
+    assert variables["VERSIONS"]["connectors"] == "1.5.104"

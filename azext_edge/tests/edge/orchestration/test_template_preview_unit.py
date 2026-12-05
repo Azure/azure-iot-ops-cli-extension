@@ -53,16 +53,16 @@ def qualification_profile():
 def test_preview_source_identity_and_contract(qualification_profile):
     blueprint = TEMPLATE_BLUEPRINT_INSTANCE_PREVIEW
     content = blueprint.content
-    assert blueprint.commit_id == "94ad9f812b962343275bd3610d744b494defa2ef"
+    assert blueprint.commit_id == "74dc25ea2d03793c350959daec72dda187ef27fd"
     assert content
-    assert content["variables"]["VERSIONS"] == {"iotOperations": "1.6.0-preview.103", "connectors": "1.6.1-preview.4"}
-    assert content["variables"]["TRAINS"] == {"iotOperations": "integration"}
-    assert qualification_profile.identity.train == "integration"
+    assert content["variables"]["VERSIONS"] == {"iotOperations": "1.6.0-preview.112", "connectors": "1.6.1-preview.4"}
+    assert content["variables"]["TRAINS"] == {"iotOperations": "preview"}
+    assert qualification_profile.identity.train == "preview"
     assert qualification_profile.identity.channel == RuntimeChannel.PREVIEW
     assert set(content["resources"]) == EXPECTED_PREVIEW_RESOURCE_KEYS
     aio_resources = [r for r in content["resources"].values() if r["type"].startswith("Microsoft.IoTOperations/")]
     assert len(aio_resources) == 11
-    assert {r["apiVersion"] for r in aio_resources} == {"2026-11-01-preview", "2026-11-02-preview"}
+    assert {r["apiVersion"] for r in aio_resources} == {"2026-12-01-preview"}
     assert content["resources"]["aioExtension"]["properties"]["autoUpgradeMinorVersion"] is False
     assert "disableOpcUaFeature" not in content["parameters"]
     assert content["definitions"]["_1.InstanceFeature"]["properties"]["settings"]["nullable"] is True
@@ -188,7 +188,7 @@ def test_preview_mcp_policy_preserves_source_contract(qualification_profile, ins
     policy = template["resources"]["mcpDefaultPolicy"]
     assert "features" not in parameters
     assert policy["type"] == "Microsoft.IoTOperations/instances/mcpAuthorizationPolicies"
-    assert policy["apiVersion"] == "2026-11-01-preview"
+    assert policy["apiVersion"] == "2026-12-01-preview"
     assert "condition" not in policy
     assert policy["properties"]["policies"] == "[_2.mcpDefaultPolicies()]"
     rules = template["functions"][0]["members"]["mcpDefaultPolicies"]["output"]["value"]
@@ -210,7 +210,7 @@ def test_preview_mcp_connection_preserves_source_contract(qualification_profile,
     connection = template["resources"]["mcpAioConnection"]
     assert "features" not in parameters
     assert "condition" not in connection
-    assert connection["apiVersion"] == "2026-11-01-preview"
+    assert connection["apiVersion"] == "2026-12-01-preview"
     assert connection["type"] == "Microsoft.IoTOperations/instances/mcpServerConnections"
     assert connection["dependsOn"] == ["aioInstance", "customLocation", "mcpDefaultPolicy"]
     assert connection["properties"]["authorization"] == {
@@ -228,7 +228,7 @@ def test_preview_mcp_connection_preserves_source_contract(qualification_profile,
 def test_preview_extension_versions_exclude_connector_metadata(qualification_profile):
     targets = InitTargets("cluster", "rg", runtime_profile=qualification_profile)
     assert targets.get_extension_versions(False) == {
-        "iotOperations": {"version": "1.6.0-preview.103", "train": "integration"},
+        "iotOperations": {"version": "1.6.0-preview.112", "train": "preview"},
     }
 
 
@@ -250,7 +250,7 @@ def test_preview_features_use_source_contract(qualification_profile, mode):
     assert template["resources"]["aioInstance"]["properties"]["features"] == EXPECTED_PREVIEW_FEATURES
     assert ("opcUaConnectorTemplate" in template["resources"]) == (mode != "Disabled")
     assert "effectiveFeatures" not in template["variables"]
-    assert template["variables"]["TRAINS"]["iotOperations"] == "integration"
+    assert template["variables"]["TRAINS"]["iotOperations"] == "preview"
 
 
 def test_preview_explicit_configuration_overlays_preserve_other_defaults(qualification_profile):
@@ -303,8 +303,8 @@ def test_bundled_preview_registered_without_changing_default_or_train():
     assert catalog.for_create().channel == RuntimeChannel.STABLE
     profile = catalog.for_create(use_preview=True)
     assert profile is PREVIEW_PROFILE
-    assert profile.source_commit == "94ad9f812b962343275bd3610d744b494defa2ef"
-    assert profile.iotops_api_version == "2026-11-01-preview"
+    assert profile.source_commit == "f54eb6c093b1dc64e4a5b810767553a3add7e2ff"
+    assert profile.iotops_api_version == "2026-12-01-preview"
     assert profile.copy_instance_blueprint() == TEMPLATE_BLUEPRINT_INSTANCE_PREVIEW
     assert resolve_runtime_identity(
         profile.identity.version, profile.identity.train, catalog.qualification_identities
