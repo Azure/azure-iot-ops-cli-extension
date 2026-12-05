@@ -539,10 +539,14 @@ class LiveData(EventGridProviderBase):
         cls, object_ids: Optional[List[str]], principal_kind: str, skip_role_assignments: Optional[bool],
     ) -> List[str]:
         if skip_role_assignments and object_ids:
+            option_name = {
+                "user": "--adr-reader-object-ids",
+                "subscriber": "--eg-subscriber-object-ids",
+            }[principal_kind]
             logger.warning(
-                "Both --skip-ra and --%s-object-ids were provided. "
+                "Both --skip-ra and %s were provided. "
                 "Skipping all role assignments because --skip-ra takes precedence.",
-                principal_kind,
+                option_name,
             )
             return []
         return cls._normalize_object_ids(object_ids, principal_kind)

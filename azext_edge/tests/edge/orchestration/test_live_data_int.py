@@ -447,7 +447,7 @@ def test_live_data_user_reader_assignment(request, live_data_setup, settings) ->
     common = f"-i {instance_name} -g {resource_group}"
     enable_command = (
         f'az iot ops live-data enable {common} --eg-resource-id "{eg_resource_id}" '
-        f'--user-object-ids "{user_object_id}" --yes'
+        f'--adr-reader-object-ids "{user_object_id}" --yes'
     )
     cleanup = {"assignmentId": "", "created": False}
 
@@ -546,7 +546,7 @@ def test_live_data_subscriber_assignments(request, live_data_setup, settings, ra
 
     request.addfinalizer(_cleanup)
 
-    first = run(enable_command + ["--subscriber-object-ids", *object_ids], shell_mode=False)
+    first = run(enable_command + ["--eg-subscriber-object-ids", *object_ids], shell_mode=False)
     subscribers = first["roleAssignments"]["subscribers"]
     created_assignments.extend(
         assignment["assignmentId"] for assignment in subscribers["assignments"] if assignment["created"]
@@ -571,7 +571,7 @@ def test_live_data_subscriber_assignments(request, live_data_setup, settings, ra
             for item in shown_assignments
         )
 
-    second = run(enable_command + ["--subscriber-object-ids", *object_ids], shell_mode=False)
+    second = run(enable_command + ["--eg-subscriber-object-ids", *object_ids], shell_mode=False)
     assert second["roleAssignments"]["subscribers"]["assignments"] == [
         {**assignment, "created": False} for assignment in subscribers["assignments"]
     ]

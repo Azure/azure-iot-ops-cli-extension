@@ -2568,14 +2568,14 @@ def load_iotops_help():
             scope. Use --ra-scope topic-space for least-privilege assignments scoped to the topic
             space, or --skip-ra to skip role assignment creation.
 
-            Use --user-object-ids to grant Reader directly to one or more Microsoft Entra users from
+            Use --adr-reader-object-ids to grant Reader directly to one or more Microsoft Entra users from
             the resource tenant at the Device Registry namespace scope. These assignments are
             additive, idempotent, unaffected by --ra-scope, and preserved on disable. The command
             returns their assignment IDs for explicit cleanup. --skip-ra takes precedence and skips
             these assignments. Individual user assignments are required during Public Preview when
             group-based authorization is unavailable.
 
-            Use --subscriber-object-ids to grant Event Grid TopicSpaces Subscriber directly to
+            Use --eg-subscriber-object-ids to grant Event Grid TopicSpaces Subscriber directly to
             Microsoft Entra users or groups from the resource tenant for direct MQTT access, such
             as through VS Code. These assignments supplement the ADR identity's Subscriber access;
             they do not grant Reader on ADR. Supply object IDs, not display names or application
@@ -2588,6 +2588,9 @@ def load_iotops_help():
             assignments remain in place and their IDs are included in the error, separated into
             newly created and pre-existing lists. To undo access added by this invocation, delete
             only the newly created assignments and leave pre-existing assignments unchanged.
+
+            The previous names --user-object-ids and --subscriber-object-ids remain supported as
+            compatibility aliases for --adr-reader-object-ids and --eg-subscriber-object-ids, respectively.
 
         examples:
         - name: Enable Live Data using a system-assigned managed identity and default roles.
@@ -2606,20 +2609,20 @@ def load_iotops_help():
           text: >
             az iot ops live-data enable --instance myinstance -g myresourcegroup
             --eg-resource-id $EG_NAMESPACE_RESOURCE_ID --ra-scope topic-space
-        - name: Enable Live Data and grant Reader directly to Microsoft Entra users.
+        - name: Enable Live Data and grant ADR namespace Reader access directly to Microsoft Entra users.
           text: >
             az iot ops live-data enable --instance myinstance -g myresourcegroup
             --eg-resource-id $EG_NAMESPACE_RESOURCE_ID
-            --user-object-ids $USER_OBJECT_ID_1 $USER_OBJECT_ID_2
+            --adr-reader-object-ids $USER_OBJECT_ID_1 $USER_OBJECT_ID_2
         - name: Enable Live Data and skip role assignments.
           text: >
             az iot ops live-data enable --instance myinstance -g myresourcegroup
             --eg-resource-id $EG_NAMESPACE_RESOURCE_ID --skip-ra
-        - name: Enable Live Data and grant direct subscription access to a user and a group.
+        - name: Enable Live Data and grant direct Event Grid MQTT Subscriber access to a user and a group.
           text: >
             az iot ops live-data enable --instance myinstance -g myresourcegroup
             --eg-resource-id $EG_NAMESPACE_RESOURCE_ID
-            --subscriber-object-ids $USER_OBJECT_ID $GROUP_OBJECT_ID
+            --eg-subscriber-object-ids $USER_OBJECT_ID $GROUP_OBJECT_ID
     """
 
     helps[
@@ -2646,10 +2649,10 @@ def load_iotops_help():
             the topic space that may require manual cleanup.
 
             Event Grid namespace-scoped role assignments, including those created for
-            --subscriber-object-ids, are preserved; topic-space-scoped assignments are removed together with the topic
-            space. Reader assignments created for --user-object-ids are always scoped to the Device
-            Registry namespace, are unaffected by --ra-scope, and are preserved. Use the assignment
-            IDs returned by enable if explicit cleanup is required.
+            --eg-subscriber-object-ids, are preserved. Topic-space-scoped assignments are removed with
+            the topic space. Reader assignments created for --adr-reader-object-ids are always scoped to
+            the Device Registry namespace, are unaffected by --ra-scope, and are preserved. Use the
+            assignment IDs returned by enable if explicit cleanup is required.
 
         examples:
         - name: Disable Live Data for an instance.

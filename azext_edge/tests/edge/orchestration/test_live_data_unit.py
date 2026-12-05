@@ -1574,7 +1574,8 @@ class TestEnable:
         setup_user_ra.assert_not_called()
         setup_subscriber_ra.assert_not_called()
         assert "--skip-ra takes precedence" in caplog.text
-        assert "--subscriber-object-ids" in caplog.text
+        assert "--adr-reader-object-ids" in caplog.text
+        assert "--eg-subscriber-object-ids" in caplog.text
 
     @pytest.mark.parametrize("ra_scope", list(LiveDataRoleScope))
     def test_subscribers_in_result_preserve_adr_and_user_assignments(
@@ -2963,35 +2964,115 @@ def test_government_live_data_role_requests_use_active_cloud(mocked_cmd, mocked_
 
 
 class TestCommandAdapters:
-    def test_subscriber_argument_registration(self, mocker):
+    @pytest.fixture
+    def command_loader(self, mocker, tmp_path):
         from azure.cli.core import AzCli
+        from knack.arguments import ignore_type
+        from knack.cli import CLI
         from azext_edge import OpsExtensionCommandsLoader
-        from azext_edge.edge import _help
-        from knack.help_files import helps
 
-        cli = mocker.Mock(spec=AzCli)
+        cli = AzCli.__new__(AzCli)
+        CLI.__init__(cli, cli_name="az", config_dir=str(tmp_path))
         cli.cloud = mocker.Mock(profile="latest")
-        cli.data = {"completer_active": False}
-        cli.enable_color = False
-        cli.config = mocker.Mock()
+        cli.local_context = mocker.Mock(is_on=False)
+        cli.data["completer_active"] = False
         cli.invocation = mocker.Mock(data={})
         loader = OpsExtensionCommandsLoader(cli)
         cli.invocation.commands_loader = loader
+        mocker.patch("azext_edge.edge.util.version_check.check_latest")
         loader.load_command_table([])
         name = "iot ops live-data enable"
         loader.command_name = name
         cli.invocation.data["command_string"] = name
+        loader.command_table[name].load_arguments()
         loader.load_arguments(name)
+        loader.command_table[name].update_argument("cmd", ignore_type)
+        loader._update_command_definitions()
+        return loader
 
-        option = loader.argument_registry.get_cli_argument(name, "subscriber_object_ids").settings
-        assert option["options_list"] == ["--subscriber-object-ids"]
+    @pytest.mark.parametrize("destination,options", [
+        ("user_object_ids", ["--adr-reader-object-ids", "--user-object-ids"]),
+        ("subscriber_object_ids", ["--eg-subscriber-object-ids", "--subscriber-object-ids"]),
+    ])
+    def test_role_argument_registration(self, command_loader, destination, options):
+        from azext_edge.edge import _help
+        from knack.help_files import helps
+
+        name = "iot ops live-data enable"
+        option = command_loader.argument_registry.get_cli_argument(name, destination).settings
+        assert option["options_list"] == options
         assert option["nargs"] == "+"
         assert option["arg_group"] == "Role Assignment"
-        assert "--ra-scope" in option["help"]
         assert "--skip-ra" in option["help"]
+        if destination == "subscriber_object_ids":
+            assert "--ra-scope" in option["help"]
         _help.load_iotops_help()
-        assert "--subscriber-object-ids" in helps[name]
-        assert "--subscriber-object-ids" in helps["iot ops live-data disable"]
+        assert options[0] in helps[name]
+        assert options[0] in helps["iot ops live-data disable"]
+        assert options[1] in helps[name]
+
+    @pytest.mark.parametrize("reader_option", ["--adr-reader-object-ids", "--user-object-ids"])
+    @pytest.mark.parametrize("subscriber_option", ["--eg-subscriber-object-ids", "--subscriber-object-ids"])
+    @pytest.mark.parametrize("skip_role_assignments", [False, True])
+    def test_role_argument_aliases_parse(
+        self, command_loader, mocker, reader_option, subscriber_option, skip_role_assignments,
+    ):
+        from azure.cli.core.commands.parameters import resource_group_name_type
+        from azure.cli.core.parser import AzCliCommandParser
+
+        name = "iot ops live-data enable"
+        command_loader.command_table[name].update_argument("resource_group_name", resource_group_name_type)
+        parser = AzCliCommandParser(cli_ctx=command_loader.cli_ctx, cli_help=mocker.Mock(), prog="az")
+        parser.load_command_table(command_loader)
+        readers = ["11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"]
+        subscribers = ["33333333-3333-3333-3333-333333333333", "44444444-4444-4444-4444-444444444444"]
+        args = [
+            *name.split(), "--instance", "instance", "-g", "rg",
+            "--eg-resource-id", _build_eg_resource_id("eg", "rg"),
+            reader_option, *readers, subscriber_option, *subscribers,
+        ]
+        if skip_role_assignments:
+            args.append("--skip-ra")
+
+        namespace = parser.parse_args(args)
+
+        assert namespace.user_object_ids == readers
+        assert namespace.subscriber_object_ids == subscribers
+        assert bool(namespace.skip_role_assignments) is skip_role_assignments
+
+    @pytest.mark.parametrize("operation", ["enable", "disable"])
+    def test_role_names_in_rendered_help(self, command_loader, capsys, operation):
+        from azure.cli.core._help import AzCliHelp
+        from azure.cli.core.parser import AzCliCommandParser
+        from azext_edge.edge import _help
+
+        name = f"iot ops live-data {operation}"
+        command_loader.command_name = name
+        command_loader.cli_ctx.invocation.data["command_string"] = name
+        command_loader.command_table[name].load_arguments()
+        command_loader.load_arguments(name)
+        command_loader._update_command_definitions()
+        command_loader.cmd_to_loader_map = {}
+        _help.load_iotops_help()
+        parser = AzCliCommandParser(
+            cli_ctx=command_loader.cli_ctx, cli_help=AzCliHelp(command_loader.cli_ctx), prog="az",
+        )
+        parser.load_command_table(command_loader)
+
+        with pytest.raises(SystemExit) as exc:
+            parser.parse_args([*name.split(), "--help"])
+
+        assert exc.value.code == 0
+        help_text = capsys.readouterr().out
+        assert "--adr-reader-object-ids" in help_text
+        assert "--eg-subscriber-object-ids" in help_text
+        if operation == "enable":
+            assert "compatibility aliases" in help_text
+            examples = help_text.split("Examples", 1)[1]
+            assert "--adr-reader-object-ids" in examples
+            assert "--eg-subscriber-object-ids" in examples
+            assert "--user-object-ids" not in examples
+            assert "--subscriber-object-ids" not in examples
 
     def test_enable_delegates(self, mocker):
         from azext_edge.edge import commands_live_data
