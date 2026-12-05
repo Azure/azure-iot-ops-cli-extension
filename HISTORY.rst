@@ -7,6 +7,9 @@ Release History
 unreleased
 ==========
 
+* ``iot ops live-data enable``: Add ``--adr-reader-object-ids`` and ``--eg-subscriber-object-ids``
+  as the preferred parameter names. Retain ``--user-object-ids`` and ``--subscriber-object-ids``
+  as compatibility aliases; permissions and behavior are unchanged.
 * Prepare CLI ``2.12.0a2`` with AIO 2612 GA-channel, preview-channel, and Fairfax qualification inputs.
   Public GA and preview retain the upstream integration train. Fairfax uses the shared 2612 instance template
   with AIO ``1.5.77 stable`` while retaining ``1.5.46 stable`` as a supported upgrade source.

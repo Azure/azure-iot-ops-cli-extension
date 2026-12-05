@@ -1795,19 +1795,20 @@ def load_iotops_arguments(self, _):
         )
         context.argument(
             "user_object_ids",
-            options_list=["--user-object-ids"],
+            options_list=["--adr-reader-object-ids", "--user-object-ids"],
             nargs="+",
             help="Microsoft Entra user object IDs from the resource tenant to grant Reader on the "
-            "Device Registry namespace. Assignments are additive and preserved on disable. "
+            "Azure Device Registry (ADR) namespace. Assignments are additive and preserved on disable. "
             "Ignored when --skip-ra is used.",
             arg_group="Role Assignment",
         )
         context.argument(
             "subscriber_object_ids",
-            options_list=["--subscriber-object-ids"],
+            options_list=["--eg-subscriber-object-ids", "--subscriber-object-ids"],
             nargs="+",
             help="Space-separated Microsoft Entra user or group object IDs from the resource tenant "
-            "to grant Event Grid TopicSpaces Subscriber access. Assignments are additive and follow "
+            "to grant Event Grid TopicSpaces Subscriber access for direct MQTT subscriptions, not ADR Reader access. "
+            "Assignments are additive and follow "
             "--ra-scope. Namespace-scoped assignments are preserved on disable; topic-space-scoped "
             "assignments are removed with the topic space. Ignored when --skip-ra is used.",
             arg_group="Role Assignment",
