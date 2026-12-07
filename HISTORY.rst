@@ -12,7 +12,9 @@ unreleased
   on AIO 1.6 should run it again; the old ``adr-schema-registry`` credential is left in place, and the command
   prints how to delete it.
   ``iot ops clone`` now also copies ``aio-edge-registry`` federated credentials.
-
+* ``iot ops live-data enable``: Add ``--adr-reader-object-ids`` and ``--eg-subscriber-object-ids``
+  as the preferred parameter names. Retain ``--user-object-ids`` and ``--subscriber-object-ids``
+  as compatibility aliases; permissions and behavior are unchanged.
 * Prepare CLI ``2.12.0a2`` with AIO 2612 GA-channel, preview-channel, and Fairfax qualification inputs.
   Public GA and preview retain the upstream integration train. Fairfax uses the shared 2612 instance template
   with AIO ``1.5.77 stable`` while retaining ``1.5.46 stable`` as a supported upgrade source.
@@ -30,3 +32,6 @@ unreleased
   and trace collection failures are now visible as warnings.
 * Long-running Azure operations are first checked after 2, 3, 5 and 10 seconds, then every 15 seconds,
   so quick operations complete sooner. The number of checks is unchanged.
+* ``iot ops mgmt-actions enable``: Assign Event Grid roles before creating the dataflow endpoint,
+  request graph, and response dataflow to avoid starting dataflows before access is assigned.
+  Role propagation can still delay connectivity.

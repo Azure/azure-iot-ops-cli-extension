@@ -21,9 +21,10 @@ def live_data_enable(
     user_object_ids: Optional[List[str]] = None,
     subscriber_object_ids: Optional[List[str]] = None,
     skip_role_assignments: Optional[bool] = None,
+    confirm_yes: Optional[bool] = None,
     no_progress: Optional[bool] = None,
     **kwargs,
-) -> Dict:
+) -> Optional[Dict]:
     return LiveData(cmd).enable(
         name=instance_name,
         resource_group_name=resource_group_name,
@@ -35,6 +36,7 @@ def live_data_enable(
         user_object_ids=user_object_ids,
         subscriber_object_ids=subscriber_object_ids,
         skip_role_assignments=skip_role_assignments,
+        confirm_yes=confirm_yes,
         no_progress=no_progress,
         **kwargs,
     )

@@ -16,7 +16,7 @@ parameters:
     type: string
     default: dev
   - name: clusterRegion
-    displayName: Integration gate region
+    displayName: Integration test region
     type: string
     default: West US 2
     values:
@@ -35,10 +35,6 @@ parameters:
     default: false
   - name: skipIntegrationTests
     displayName: Skip integration tests
-    type: boolean
-    default: false
-  - name: createIndexPr
-    displayName: Create index PR
     type: boolean
     default: false
 
@@ -71,6 +67,5 @@ extends:
         parameters:
           mode: ${{ parameters.mode }}
           sourceBranch: ${{ parameters.sourceBranch }}
-          createIndexPr: ${{ parameters.createIndexPr }}
           skipIntegrationTests: ${{ parameters.skipIntegrationTests }}
           uploadWheelToBlob: ${{ parameters.uploadWheelToBlob }}

@@ -307,10 +307,10 @@ class MgmtActions(EventGridProviderBase):
         config_cats: Dict[str, List[str]] = {
             cat_eg: ["Topic space", "Permission bindings"],
             cat_adr: ["Managed identity", "Management endpoint"],
-            cat_aio: ["EG dataflow endpoint", "Dataflow graph", "Response dataflow"],
         }
         if not skip_role_assignments:
             config_cats[cat_roles] = ["ADR namespace roles", "Dataflow identity roles"]
+        config_cats[cat_aio] = ["EG dataflow endpoint", "Dataflow graph", "Response dataflow"]
 
         with WorkflowDisplay(
             "Management Actions Enablement", config_cats, transient=False, no_progress=no_progress,
@@ -361,6 +361,30 @@ class MgmtActions(EventGridProviderBase):
                 display.update_step(cat_adr, "Managed identity", StepState.FAILED, str(exc)[:40])
                 display.update_step(cat_adr, "Management endpoint", StepState.FAILED, str(exc)[:40])
                 raise
+
+            # Assign roles after ADR identity enablement but before dataflows can connect to EG.
+            role_assignments_result = None
+            if not skip_role_assignments:
+                display.update_step(cat_roles, "ADR namespace roles", StepState.ACTIVE)
+                display.update_step(cat_roles, "Dataflow identity roles", StepState.ACTIVE)
+                try:
+                    dataflow_auth_principal_id = self._resolve_dataflow_auth_identity(
+                        instance=instance,
+                        mi_resource=mi_resource,
+                    )
+                    role_assignments_result = self._setup_role_assignments(
+                        eg_ctx=eg_ctx,
+                        adr_principal_id=adr_result["identity"]["principalId"],
+                        dataflow_auth_principal_id=dataflow_auth_principal_id,
+                        adr_role_ids=adr_role_ids,
+                        ops_role_ids=ops_role_ids,
+                    )
+                    display.update_step(cat_roles, "ADR namespace roles", StepState.COMPLETE, "done")
+                    display.update_step(cat_roles, "Dataflow identity roles", StepState.COMPLETE, "done")
+                except Exception as exc:
+                    display.update_step(cat_roles, "ADR namespace roles", StepState.FAILED, str(exc)[:40])
+                    display.update_step(cat_roles, "Dataflow identity roles", StepState.FAILED, str(exc)[:40])
+                    raise
 
             with display.step_scope(cat_aio, "EG dataflow endpoint"):
                 dataflow_endpoint_result = self._setup_eg_dataflow_endpoint(
@@ -414,30 +438,6 @@ class MgmtActions(EventGridProviderBase):
                     display.update_step(cat_aio, "Response dataflow", StepState.SKIPPED, "exists")
                 else:
                     display.update_step(cat_aio, "Response dataflow", StepState.COMPLETE, "created")
-
-            # Role assignments — ADR namespace MI + dataflow auth identity → EG namespace
-            role_assignments_result = None
-            if not skip_role_assignments:
-                display.update_step(cat_roles, "ADR namespace roles", StepState.ACTIVE)
-                display.update_step(cat_roles, "Dataflow identity roles", StepState.ACTIVE)
-                try:
-                    dataflow_auth_principal_id = self._resolve_dataflow_auth_identity(
-                        instance=instance,
-                        mi_resource=mi_resource,
-                    )
-                    role_assignments_result = self._setup_role_assignments(
-                        eg_ctx=eg_ctx,
-                        adr_principal_id=adr_result["identity"]["principalId"],
-                        dataflow_auth_principal_id=dataflow_auth_principal_id,
-                        adr_role_ids=adr_role_ids,
-                        ops_role_ids=ops_role_ids,
-                    )
-                    display.update_step(cat_roles, "ADR namespace roles", StepState.COMPLETE, "done")
-                    display.update_step(cat_roles, "Dataflow identity roles", StepState.COMPLETE, "done")
-                except Exception as exc:
-                    display.update_step(cat_roles, "ADR namespace roles", StepState.FAILED, str(exc)[:40])
-                    display.update_step(cat_roles, "Dataflow identity roles", StepState.FAILED, str(exc)[:40])
-                    raise
 
         # Strip internal `exists` and `updated` flags before building consumer-facing return (desired-state semantics)
         for sub_result in [
