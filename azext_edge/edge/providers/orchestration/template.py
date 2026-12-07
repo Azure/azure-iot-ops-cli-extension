@@ -7,7 +7,7 @@
 """Bundled Public blueprints from releases/v1.5.x/2612.
 
 Selected source: e1fad6020deeb8ff200116d7f20a71c062ed7b7c.
-The Public and Fairfax integration trains are preserved from the source.
+The instance retains the upstream integration train and excludes GDS before compilation.
 """
 
 from copy import deepcopy
