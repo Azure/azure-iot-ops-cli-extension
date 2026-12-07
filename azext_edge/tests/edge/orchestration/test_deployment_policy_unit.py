@@ -297,7 +297,9 @@ def test_unmapped_ff_stable_baseline_preserves_internal_compatibility_bypass(ff_
 
 def test_last_bundled_ff_baseline_is_mapped_without_force(ff_upgrade_manager):
     manager, extensions = ff_upgrade_manager
-    extensions[EXTENSION_TYPE_OPS]["properties"].update({"version": "1.5.46", "currentVersion": "1.5.46"})
+    extensions[EXTENSION_TYPE_OPS]["properties"].update({
+        "version": "1.5.46", "currentVersion": "1.5.46", "releaseTrain": "stable",
+    })
     manager.runtime_context.identity = resolve_runtime_identity(
         "1.5.46", "stable", manager.runtime_catalog.qualification_identities,
     )
@@ -411,5 +413,5 @@ def test_bundled_ff_inputs_share_public_release_source():
     assert TEMPLATE_BLUEPRINT_INSTANCE.commit_id == "d41da0d8a6a4d4ecf61e92cd6850e04a77e249a4"
     variables = TEMPLATE_BLUEPRINT_INSTANCE.content["variables"]
     assert variables["FAIRFAX_VERSIONS"] == {"iotOperations": "1.5.87"}
-    assert variables["FAIRFAX_TRAINS"] == {"iotOperations": "stable"}
+    assert variables["FAIRFAX_TRAINS"] == {"iotOperations": "integration"}
     assert variables["VERSIONS"]["connectors"] == "1.5.104"

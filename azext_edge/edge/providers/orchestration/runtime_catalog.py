@@ -23,7 +23,7 @@ PREVIEW_PROFILE: Optional[RuntimeProfile] = RuntimeProfile(
     channel=RuntimeChannel.PREVIEW,
     release="prev2612",
     source_ref="preview/v1.6.x/2612",
-    source_commit="f54eb6c093b1dc64e4a5b810767553a3add7e2ff",
+    source_commit="1613af5d390a46b921b88bda61c2cba365f722e7",
     instance_blueprint=TEMPLATE_BLUEPRINT_INSTANCE_PREVIEW,
     opcua_connector_version="1.6.1-preview.4",
     iotops_api_version=IoTOpsMgmtApiVersion.V20261201_preview.value,
@@ -62,7 +62,7 @@ def get_runtime_catalog(cloud_name: str = CLOUD_AZURE_PUBLIC) -> RuntimeProfileC
         channel=RuntimeChannel.STABLE,
         release=str(AIO_RELEASE),
         source_ref="releases/v1.5.x/2612",
-        source_commit="5b8b0a7de080c3b8476798081e03e5889570af4a",
+        source_commit="e1fad6020deeb8ff200116d7f20a71c062ed7b7c",
         instance_blueprint=TEMPLATE_BLUEPRINT_INSTANCE,
         opcua_connector_version=OPCUA_CONNECTOR_VERSION,
     )

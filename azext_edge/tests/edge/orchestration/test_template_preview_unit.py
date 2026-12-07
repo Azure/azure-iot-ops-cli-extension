@@ -53,11 +53,11 @@ def qualification_profile():
 def test_preview_source_identity_and_contract(qualification_profile):
     blueprint = TEMPLATE_BLUEPRINT_INSTANCE_PREVIEW
     content = blueprint.content
-    assert blueprint.commit_id == "74dc25ea2d03793c350959daec72dda187ef27fd"
+    assert blueprint.commit_id == "6636c34a1cdde38afe38ae76c99692e5187b8dff"
     assert content
-    assert content["variables"]["VERSIONS"] == {"iotOperations": "1.6.0-preview.112", "connectors": "1.6.1-preview.4"}
-    assert content["variables"]["TRAINS"] == {"iotOperations": "preview"}
-    assert qualification_profile.identity.train == "preview"
+    assert content["variables"]["VERSIONS"] == {"iotOperations": "1.6.0-preview.113", "connectors": "1.6.1-preview.4"}
+    assert content["variables"]["TRAINS"] == {"iotOperations": "integration"}
+    assert qualification_profile.identity.train == "integration"
     assert qualification_profile.identity.channel == RuntimeChannel.PREVIEW
     assert set(content["resources"]) == EXPECTED_PREVIEW_RESOURCE_KEYS
     aio_resources = [r for r in content["resources"].values() if r["type"].startswith("Microsoft.IoTOperations/")]
@@ -228,7 +228,7 @@ def test_preview_mcp_connection_preserves_source_contract(qualification_profile,
 def test_preview_extension_versions_exclude_connector_metadata(qualification_profile):
     targets = InitTargets("cluster", "rg", runtime_profile=qualification_profile)
     assert targets.get_extension_versions(False) == {
-        "iotOperations": {"version": "1.6.0-preview.112", "train": "preview"},
+        "iotOperations": {"version": "1.6.0-preview.113", "train": "integration"},
     }
 
 
@@ -250,7 +250,7 @@ def test_preview_features_use_source_contract(qualification_profile, mode):
     assert template["resources"]["aioInstance"]["properties"]["features"] == EXPECTED_PREVIEW_FEATURES
     assert ("opcUaConnectorTemplate" in template["resources"]) == (mode != "Disabled")
     assert "effectiveFeatures" not in template["variables"]
-    assert template["variables"]["TRAINS"]["iotOperations"] == "preview"
+    assert template["variables"]["TRAINS"]["iotOperations"] == "integration"
 
 
 def test_preview_explicit_configuration_overlays_preserve_other_defaults(qualification_profile):
@@ -303,7 +303,7 @@ def test_bundled_preview_registered_without_changing_default_or_train():
     assert catalog.for_create().channel == RuntimeChannel.STABLE
     profile = catalog.for_create(use_preview=True)
     assert profile is PREVIEW_PROFILE
-    assert profile.source_commit == "f54eb6c093b1dc64e4a5b810767553a3add7e2ff"
+    assert profile.source_commit == "1613af5d390a46b921b88bda61c2cba365f722e7"
     assert profile.iotops_api_version == "2026-12-01-preview"
     assert profile.copy_instance_blueprint() == TEMPLATE_BLUEPRINT_INSTANCE_PREVIEW
     assert resolve_runtime_identity(
