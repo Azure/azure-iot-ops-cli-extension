@@ -475,6 +475,7 @@ LIVE_DATA_ENDPOINT_NAME = "live-data-endpoint"
 LIVE_DATA_TOPICSPACE_PREFIX = "live-data-ts"
 LIVE_DATA_TOPIC_TEMPLATE = "aio/live-data/{scope_id}/#"
 LIVE_DATA_ADR_ENDPOINT_TYPE = "Microsoft.EventGrid/namespaces"
+LIVE_DATA_MIN_CLIENT_SESSIONS = 10
 
 
 class LiveDataRoleScope(Enum):

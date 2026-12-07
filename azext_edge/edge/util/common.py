@@ -214,9 +214,19 @@ def is_enabled_str(value: Optional[str]) -> bool:
 
 
 def should_continue_prompt(confirm_yes: Optional[bool] = None, context: str = "Deletion") -> bool:
+    from azure.cli.core.azclierror import ValidationError
+    from rich.console import Console
     from rich.prompt import Confirm
 
-    if not confirm_yes and not Confirm.ask("Continue?"):
+    if confirm_yes:
+        return True
+    try:
+        confirmed = Confirm.ask("Continue?", console=Console(stderr=True))
+    except EOFError as exc:
+        raise ValidationError(
+            "Confirmation input is unavailable. Re-run with --yes to confirm without a prompt."
+        ) from exc
+    if not confirmed:
         logger.warning(f"{context} cancelled.")
         return False
 

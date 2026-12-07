@@ -2535,6 +2535,24 @@ def load_iotops_help():
             - Device Registry Namespace: the outbound identity and the per-instance observability
               endpoint entry (keyed by the instance's custom location).
 
+            Prompts for confirmation before making changes; use --yes for automation.
+            The prompt is written to stderr. If confirmation input is unavailable, the
+            command fails with guidance to use --yes, without making changes.
+            The confirmation summary lists requested roles, principals, and effective scopes.
+            Authorized users can view selected data in the operations experience and VS Code.
+            Viewing live data sends data through Azure Event Grid, uses cluster resources,
+            and may increase Azure spend.
+
+            Raises the Event Grid namespace's per-identity MQTT session limit
+            (topicSpacesConfiguration.maximumClientSessionsPerAuthenticationName) to 10 when
+            it is lower, including the default of 1. Limits of 10 or higher are preserved.
+            A lower limit is rechecked after confirmation before updating the namespace.
+            This namespace-wide setting applies separately to every authentication identity,
+            including identities used by other applications. Updating it requires
+            Microsoft.EventGrid/namespaces/write permission, even with --skip-ra.
+            The additional allowance does not replace cleanup of abandoned live data sessions
+            or guarantee ten concurrent viewing sessions when identities are shared.
+
             The command is idempotent. Re-running converges to the desired state without
             overwriting unrelated entries. Sets namespace observability enabled to true and adds
             the instance's observability endpoint entry. Per-instance enablement is determined
@@ -2550,14 +2568,14 @@ def load_iotops_help():
             scope. Use --ra-scope topic-space for least-privilege assignments scoped to the topic
             space, or --skip-ra to skip role assignment creation.
 
-            Use --user-object-ids to grant Reader directly to one or more Microsoft Entra users from
+            Use --adr-reader-object-ids to grant Reader directly to one or more Microsoft Entra users from
             the resource tenant at the Device Registry namespace scope. These assignments are
             additive, idempotent, unaffected by --ra-scope, and preserved on disable. The command
             returns their assignment IDs for explicit cleanup. --skip-ra takes precedence and skips
             these assignments. Individual user assignments are required during Public Preview when
             group-based authorization is unavailable.
 
-            Use --subscriber-object-ids to grant Event Grid TopicSpaces Subscriber directly to
+            Use --eg-subscriber-object-ids to grant Event Grid TopicSpaces Subscriber directly to
             Microsoft Entra users or groups from the resource tenant for direct MQTT access, such
             as through VS Code. These assignments supplement the ADR identity's Subscriber access;
             they do not grant Reader on ADR. Supply object IDs, not display names or application
@@ -2571,11 +2589,18 @@ def load_iotops_help():
             newly created and pre-existing lists. To undo access added by this invocation, delete
             only the newly created assignments and leave pre-existing assignments unchanged.
 
+            The previous names --user-object-ids and --subscriber-object-ids remain supported as
+            compatibility aliases for --adr-reader-object-ids and --eg-subscriber-object-ids, respectively.
+
         examples:
         - name: Enable Live Data using a system-assigned managed identity and default roles.
           text: >
             az iot ops live-data enable --instance myinstance -g myresourcegroup
             --eg-resource-id $EG_NAMESPACE_RESOURCE_ID
+        - name: Enable Live Data without a confirmation prompt.
+          text: >
+            az iot ops live-data enable --instance myinstance -g myresourcegroup
+            --eg-resource-id $EG_NAMESPACE_RESOURCE_ID --yes
         - name: Enable Live Data using a user-assigned managed identity for outbound auth.
           text: >
             az iot ops live-data enable --instance myinstance -g myresourcegroup
@@ -2584,20 +2609,20 @@ def load_iotops_help():
           text: >
             az iot ops live-data enable --instance myinstance -g myresourcegroup
             --eg-resource-id $EG_NAMESPACE_RESOURCE_ID --ra-scope topic-space
-        - name: Enable Live Data and grant Reader directly to Microsoft Entra users.
+        - name: Enable Live Data and grant ADR namespace Reader access directly to Microsoft Entra users.
           text: >
             az iot ops live-data enable --instance myinstance -g myresourcegroup
             --eg-resource-id $EG_NAMESPACE_RESOURCE_ID
-            --user-object-ids $USER_OBJECT_ID_1 $USER_OBJECT_ID_2
+            --adr-reader-object-ids $USER_OBJECT_ID_1 $USER_OBJECT_ID_2
         - name: Enable Live Data and skip role assignments.
           text: >
             az iot ops live-data enable --instance myinstance -g myresourcegroup
             --eg-resource-id $EG_NAMESPACE_RESOURCE_ID --skip-ra
-        - name: Enable Live Data and grant direct subscription access to a user and a group.
+        - name: Enable Live Data and grant direct Event Grid MQTT Subscriber access to a user and a group.
           text: >
             az iot ops live-data enable --instance myinstance -g myresourcegroup
             --eg-resource-id $EG_NAMESPACE_RESOURCE_ID
-            --subscriber-object-ids $USER_OBJECT_ID $GROUP_OBJECT_ID
+            --eg-subscriber-object-ids $USER_OBJECT_ID $GROUP_OBJECT_ID
     """
 
     helps[
@@ -2606,6 +2631,12 @@ def load_iotops_help():
         type: command
         short-summary: Disable Live Data for an IoT Operations instance.
         long-summary: |
+            Prompts for confirmation before deleting resources; use --yes for automation.
+            Users lose live data access in the operations experience and VS Code, and
+            active sessions stop receiving data. Assets, devices, unrelated data flows,
+            shared namespaces, and other instances' live data configuration are preserved.
+            The Event Grid namespace's per-identity MQTT session limit is not reduced.
+
             Tears down the dedicated dataflow profile, the EG dataflow endpoint, and the
             observability topic space, then removes this instance's observability endpoint
             entry from the Device Registry namespace last so an interrupted disable can be
@@ -2618,10 +2649,10 @@ def load_iotops_help():
             the topic space that may require manual cleanup.
 
             Event Grid namespace-scoped role assignments, including those created for
-            --subscriber-object-ids, are preserved; topic-space-scoped assignments are removed together with the topic
-            space. Reader assignments created for --user-object-ids are always scoped to the Device
-            Registry namespace, are unaffected by --ra-scope, and are preserved. Use the assignment
-            IDs returned by enable if explicit cleanup is required.
+            --eg-subscriber-object-ids, are preserved. Topic-space-scoped assignments are removed with
+            the topic space. Reader assignments created for --adr-reader-object-ids are always scoped to
+            the Device Registry namespace, are unaffected by --ra-scope, and are preserved. Use the
+            assignment IDs returned by enable if explicit cleanup is required.
 
         examples:
         - name: Disable Live Data for an instance.
