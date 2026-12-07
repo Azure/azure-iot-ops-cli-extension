@@ -7,7 +7,6 @@
 
 import json
 import re
-import shlex
 from copy import deepcopy
 from typing import Optional
 from unittest.mock import Mock
@@ -2412,10 +2411,11 @@ def test_add_mi_user_assigned_schema_warns_unused_credential(
     if stale_cred:
         message = mocked_logger.warning.call_args.args[0] % mocked_logger.warning.call_args.args[1:]
         assert "credential 'abc1234' for service account 'adr-schema-registry'" in message
-        assert shlex.split(message.split("run: ", 1)[1]) == [
-            "az", "identity", "federated-credential", "delete", "--subscription", "uami-sub",
-            "-g", "uami(rg)", "--identity-name", "uami", "-n", "abc1234", "--yes",
-        ]
+        # Double quotes, not POSIX single quotes, so the command also works in PowerShell and cmd.
+        assert message.endswith(
+            'run: az identity federated-credential delete --subscription uami-sub -g "uami(rg)" '
+            "--identity-name uami -n abc1234 --yes"
+        )
 
 
 @pytest.mark.parametrize(
@@ -2449,27 +2449,22 @@ def test_add_mi_user_assigned_schema_runtime_failure_precedes_writes(
     assert "Unable to determine the AIO version of instance 'aio'" in error
     assert reason in error
     identity = json.dumps(
-        {"type": "UserAssigned", "userAssignedIdentities": {RUNTIME_UAMI_ID_SPECIAL_RG: {}}}, separators=(",", ":")
+        {"identity": {"type": "UserAssigned", "userAssignedIdentities": {RUNTIME_UAMI_ID_SPECIAL_RG: {}}}},
+        separators=(",", ":"),
     )
-    expected_commands = [
-        [
-            "az", "identity", "federated-credential", "create", "--subscription", "uami-sub", "-g", "uami(rg)",
-            "--identity-name", "uami", "-n", fc_name, "--issuer", "https://issuer.example/", "--subject", subject,
-            "--audiences", "api://AzureADTokenExchange",
-        ],
-        [
-            "az", "resource", "update", "--ids", RUNTIME_INSTANCE_ID, "--api-version", "2026-07-01",
-            "--set", f"identity={identity}",
-        ],
+    # Inline JSON and POSIX single quotes do not paste into PowerShell and cmd; the JSON goes in a file instead.
+    expected_steps = [
+        "az identity federated-credential create --subscription uami-sub -g \"uami(rg)\" --identity-name uami "
+        f"-n {fc_name} --issuer https://issuer.example/ --subject {subject} --audiences api://AzureADTokenExchange",
+        "Save this JSON as 'identity.json' in the current folder, then run the next command:",
+        identity,
+        f'az rest --method patch --url "{RUNTIME_INSTANCE_ID}?api-version=2026-07-01" --body "@identity.json"',
     ]
     if not skip_sr_ra:
-        expected_commands.append(
-            [
-                "az", "role", "assignment", "create", "--assignee-object-id", RUNTIME_PRINCIPAL_ID,
-                "--assignee-principal-type", "ServicePrincipal", "--role", AZURE_DEVICE_REGISTRY_ADMINISTRATOR_ROLE_ID,
-                "--scope", RUNTIME_SR_ID,
-            ]
+        expected_steps.append(
+            "az role assignment create --assignee-object-id "
+            f"{RUNTIME_PRINCIPAL_ID} --assignee-principal-type ServicePrincipal "
+            f"--role {AZURE_DEVICE_REGISTRY_ADMINISTRATOR_ROLE_ID} --scope {RUNTIME_SR_ID}"
         )
-    commands = [shlex.split(line) for line in error.splitlines() if line.startswith("  az ")]
-    assert commands == expected_commands
+    assert error.split("in the subject.\n  ", 1)[1].split("\n  ") == expected_steps
     assert not writes.mock_calls

@@ -6,7 +6,6 @@
 
 import json
 import re
-import shlex
 import time
 from copy import deepcopy
 from contextlib import nullcontext
@@ -94,6 +93,9 @@ EDGE_REGISTRY_MIN_VERSION = (1, 6)
 SERVICE_ACCOUNT_WASM = "aio-wasm-graph-controller"
 KEYVAULT_ROLE_ID_SECRETS_USER = "4633458b-17de-408a-b874-0445c86b69e6"
 KEYVAULT_ROLE_ID_READER = "21090545-7ca7-4776-b22c-e363652d74d2"
+SCHEMA_IDENTITY_FILE_NAME = "identity.json"
+# Arguments made only of these characters mean the same thing unquoted in Bash, PowerShell and cmd.
+SHELL_NEUTRAL_ARG_PATTERN = re.compile(r"[\w+=:./-]+")
 
 COMPAT_FEAT_KEY_SET = {"mcp.mode", "opcua.mode"}
 OIDC_DISCOVERY_PATH = "/.well-known/openid-configuration"
@@ -109,6 +111,17 @@ IOTOPS_CHILD_RESOURCE_TYPES = {
 SUPPORTED_CHILD_API_VERSIONS = frozenset(
     version.value for version in IoTOpsMgmtApiVersion if not version.value.endswith("-preview")
 )
+
+
+def _format_cli_command(args: List[str]) -> str:
+    """
+    Format a command that can be pasted into Bash, PowerShell or cmd.
+
+    Arguments outside SHELL_NEUTRAL_ARG_PATTERN are wrapped in double quotes, which all three shells strip.
+    The values passed here (Azure names, IDs, URLs and file references) cannot contain the characters that
+    double quotes leave active in one of the shells: '"', '$', '`', '%' and '!'.
+    """
+    return " ".join(arg if SHELL_NEUTRAL_ARG_PATTERN.fullmatch(arg) else f'"{arg}"' for arg in args)
 
 
 class _InstanceApiNegotiationPolicy(RetryPolicy):
@@ -767,7 +780,7 @@ class Instances(Queryable):
                 **{key: {} for key in current.get("userAssignedIdentities") or {}}, mi_user_assigned: {}
             },
         }
-        steps = [
+        create_credential = _format_cli_command(
             [
                 "az", "identity", "federated-credential", "create",
                 "--subscription", mi_resource_id_container.subscription_id,
@@ -777,29 +790,39 @@ class Instances(Queryable):
                 "--issuer", oidc_issuer,
                 "--subject", subject,
                 "--audiences", "api://AzureADTokenExchange",
-            ],
+            ]
+        )
+        # The identity JSON is read from a file because Bash, PowerShell and cmd quote inline JSON differently.
+        update_instance = _format_cli_command(
             [
-                "az", "resource", "update",
-                "--ids", instance["id"],
-                "--api-version", self.iotops_api_version,
-                "--set", f"identity={json.dumps(identity, separators=(',', ':'))}",
-            ],
+                "az", "rest", "--method", "patch",
+                "--url", f"{instance['id']}?api-version={self.iotops_api_version}",
+                "--body", f"@{SCHEMA_IDENTITY_FILE_NAME}",
+            ]
+        )
+        steps = [
+            create_credential,
+            f"Save this JSON as '{SCHEMA_IDENTITY_FILE_NAME}' in the current folder, then run the next command:",
+            json.dumps({"identity": identity}, separators=(",", ":")),
+            update_instance,
         ]
         schema_registry_id = instance.get("properties", {}).get("schemaRegistryRef", {}).get("resourceId")
         if not skip_sr_ra and schema_registry_id:
             steps.append(
-                [
-                    "az", "role", "assignment", "create",
-                    "--assignee-object-id", principal_id,
-                    "--assignee-principal-type", "ServicePrincipal",
-                    "--role", custom_sr_role_id or AZURE_DEVICE_REGISTRY_ADMINISTRATOR_ROLE_ID,
-                    "--scope", schema_registry_id,
-                ]
+                _format_cli_command(
+                    [
+                        "az", "role", "assignment", "create",
+                        "--assignee-object-id", principal_id,
+                        "--assignee-principal-type", "ServicePrincipal",
+                        "--role", custom_sr_role_id or AZURE_DEVICE_REGISTRY_ADMINISTRATOR_ROLE_ID,
+                        "--scope", schema_registry_id,
+                    ]
+                )
             )
         return (
             "Resolve the error and retry, or run these commands. On AIO 1.5 and earlier, replace "
             f"'{SERVICE_ACCOUNT_EDGE_REGISTRY}' with '{SERVICE_ACCOUNT_SCHEMA}' in the subject.\n  "
-            + "\n  ".join(shlex.join(step) for step in steps)
+            + "\n  ".join(steps)
         )
 
     def _warn_unused_schema_credential(
@@ -816,7 +839,7 @@ class Instances(Queryable):
             logger.debug("Unable to check for an unused schema registry federated credential: %s", ex)
             return
         if stale_cred:
-            delete_command = shlex.join(
+            delete_command = _format_cli_command(
                 [
                     "az", "identity", "federated-credential", "delete",
                     "--subscription", mi_resource_id_container.subscription_id,
