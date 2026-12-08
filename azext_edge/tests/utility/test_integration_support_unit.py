@@ -1330,6 +1330,7 @@ def test_container_workflow_builds_once_for_both_channels_and_includes_runner():
     ignored = (ROOT / ".dockerignore").read_text().splitlines()
     assert "tools/" not in ignored
     assert "!tools/integration_runner.py" in ignored and "!.coveragerc" in ignored
+    assert "!tools/release_monitor_pytest.py" in ignored
     assert ".artifacts/" in ignored and "pytest.ini" in ignored and ".venv/" in ignored
     assert '"python-e2e-int"' in (ROOT / "Dockerfile").read_text()
 

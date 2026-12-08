@@ -18,6 +18,7 @@ docs/
 # tools
 tools/*
 !tools/integration_runner.py
+!tools/release_monitor_pytest.py
 
 # non-code files
 *.md
