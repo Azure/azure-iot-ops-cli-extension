@@ -5,7 +5,7 @@
 # ----------------------------------------------------------------------------------------------
 
 import json
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 
 import pytest
 import responses
@@ -44,7 +44,7 @@ from azext_edge.edge.providers.orchestration.mgmt_actions import (
     get_mgmt_actions_resource_name,
 )
 from azext_edge.edge.util.cloud_config import CLOUD_AZURE_PUBLIC, EVENTGRID_AUDIENCE_MAP
-from azext_edge.edge.util.workflow_display import StepState
+from azext_edge.edge.util.workflow_display import StepState, WorkflowDisplay
 
 from ...generators import BASE_URL, generate_random_string, generate_resource_id, get_zeroed_subscription
 
@@ -73,6 +73,20 @@ def suppress_workflow_display(mocker):
     mocker.patch("azext_edge.edge.providers.orchestration.mgmt_actions.WorkflowDisplay")
     mocker.patch("azext_edge.edge.providers.orchestration.mgmt_actions.render_summary")
     mocker.patch("azext_edge.edge.providers.orchestration.mgmt_actions.console")
+
+
+@pytest.fixture
+def real_workflow_displays(mocker) -> List[WorkflowDisplay]:
+    """Real displays, which reject updates to undeclared steps, with rendering stubbed out."""
+    mocker.patch("azext_edge.edge.util.workflow_display.Live")
+    displays: List[WorkflowDisplay] = []
+
+    def _create(*args, **kwargs) -> WorkflowDisplay:
+        displays.append(WorkflowDisplay(*args, **kwargs))
+        return displays[-1]
+
+    mocker.patch("azext_edge.edge.providers.orchestration.mgmt_actions.WorkflowDisplay", side_effect=_create)
+    return displays
 
 
 @pytest.fixture(autouse=True)
@@ -683,25 +697,22 @@ class TestRemoveLegacyEgPermissionBindings:
         eg_ctx = _make_eg_ctx()
         eg_ctx = eg_ctx._replace(resource_id=f"{eg_ctx.resource_id}/")
         namespace_id = _build_eg_resource_id(eg_ctx.namespace_name, eg_ctx.resource_group_name)
-        legacy_names, kept_names = [], []
-        for purpose, permission, group in zip(("pub", "sub"), ("Publisher", "Subscriber"), existing_groups):
+        legacy_names, kept_names, existing_bindings = [], [], {}
+        for purpose, key, permission, group in zip(
+            ("pub", "sub"), ("publisher", "subscriber"), ("Publisher", "Subscriber"), existing_groups
+        ):
             name = f[f"{purpose}_name"]
+            existing_bindings[key] = (
+                _build_permission_binding_response(name, permission, f["ts_name"], group) if group else None
+            )
             url = _build_eg_endpoint(
                 eg_ctx.namespace_name, eg_ctx.resource_group_name, sub_resource=f"/permissionBindings/{name}",
             )
-            mocked_responses.add(
-                responses.GET, url,
-                json=_build_permission_binding_response(name, permission, f["ts_name"], group) if group else {
-                    "error": {"code": "ResourceNotFound"},
-                },
-                status=200 if group else 404,
-            )
+            if group:
+                mocked_responses.add(responses.GET, url, json=existing_bindings[key])
             if group in LEGACY_CLIENT_GROUPS:
                 legacy_names.append(name)
                 mocked_responses.add(responses.DELETE, url, status=204)
-                mocked_responses.add(
-                    responses.GET, url, json={"error": {"code": "ResourceNotFound"}}, status=404,
-                )
             elif group:
                 kept_names.append(name)
 
@@ -709,8 +720,13 @@ class TestRemoveLegacyEgPermissionBindings:
         for attempt in range(2):
             warnings = []
             result = provider._remove_legacy_eg_permission_bindings(
-                eg_ctx=eg_ctx, instance_resource_id=f["instance_rid"], warnings=warnings, wait_sec=0,
+                eg_ctx=eg_ctx, instance_resource_id=f["instance_rid"], existing_bindings=existing_bindings,
+                warnings=warnings, wait_sec=0,
             )
+            # The next run starts from what this one left behind.
+            existing_bindings = {
+                key: binding if result[key]["exists"] else None for key, binding in existing_bindings.items()
+            }
             removed = legacy_names if attempt == 0 else []
             assert result["removed"] == removed
             for key, group in zip(("publisher", "subscriber"), existing_groups):
@@ -736,15 +752,14 @@ class TestRemoveLegacyEgPermissionBindings:
     def test_reports_completed_removal_when_later_delete_fails(self, mocked_cmd, mocked_responses: responses):
         f = _make_base_fixtures()
         eg_ctx = _make_eg_ctx()
-        for purpose, permission in (("pub", "Publisher"), ("sub", "Subscriber")):
+        existing_bindings = {}
+        for purpose, key, permission in (("pub", "publisher", "Publisher"), ("sub", "subscriber", "Subscriber")):
             name = f[f"{purpose}_name"]
             url = _build_eg_endpoint(
                 eg_ctx.namespace_name, eg_ctx.resource_group_name, sub_resource=f"/permissionBindings/{name}",
             )
-            mocked_responses.add(
-                responses.GET, url,
-                json=_build_permission_binding_response(name, permission, f["ts_name"], "$all"),
-            )
+            existing_bindings[key] = _build_permission_binding_response(name, permission, f["ts_name"], "$all")
+            mocked_responses.add(responses.GET, url, json=existing_bindings[key])
             if purpose == "pub":
                 mocked_responses.add(responses.DELETE, url, status=204)
             else:
@@ -756,7 +771,8 @@ class TestRemoveLegacyEgPermissionBindings:
         warnings = []
         with pytest.raises(HttpResponseError, match="Denied"):
             MgmtActions(cmd=mocked_cmd)._remove_legacy_eg_permission_bindings(
-                eg_ctx=eg_ctx, instance_resource_id=f["instance_rid"], warnings=warnings, wait_sec=0,
+                eg_ctx=eg_ctx, instance_resource_id=f["instance_rid"], existing_bindings=existing_bindings,
+                warnings=warnings, wait_sec=0,
             )
 
         assert warnings == [
@@ -2611,10 +2627,11 @@ class TestEnable:
     ) -> None:
         """Register HTTP mocks for an enable() call.
 
-        Registers 14 calls (or 15 with mi_response, plus 1 DELETE per legacy binding)
-        in the exact order the enable() method issues them:
-          Instance GET → EG namespace GET → (UAMI GET) → topic space → permission bindings
-          → ADR namespace GET/PATCH → dataflow endpoint → dataflow graph → response dataflow.
+        Registers 14 calls (or 15 with mi_response, plus 1 DELETE per legacy binding).
+        enable() issues them in this order:
+          Instance GET → EG namespace GET → permission binding GETs → (UAMI GET) → topic space
+          → legacy binding DELETEs → ADR namespace GET/PATCH → dataflow endpoint → dataflow graph
+          → response dataflow.
         """
         instance_name, rg = f["instance_name"], f["rg"]
         ns_name, hostname = f["ns_name"], f["hostname"]
@@ -2831,22 +2848,25 @@ class TestEnable:
     @pytest.mark.parametrize(
         "binding_groups, expected_step",
         [
-            ((None, None), (StepState.SKIPPED, "not needed")),
-            (("$all", "$all"), (StepState.COMPLETE, "removed")),
-            (("$all", MQTT_CLIENT_GROUP), (StepState.COMPLETE, "removed")),
-            ((MQTT_CLIENT_GROUP, None), (StepState.SKIPPED, "kept")),
-            ((None, MQTT_CLIENT_GROUP), (StepState.SKIPPED, "kept")),
-            ((MQTT_CLIENT_GROUP, MQTT_CLIENT_GROUP), (StepState.SKIPPED, "kept")),
+            ((None, None), None),
+            (("$all", "$all"), [StepState.COMPLETE, "removed"]),
+            (("$all", MQTT_CLIENT_GROUP), [StepState.COMPLETE, "removed"]),
+            ((MQTT_CLIENT_GROUP, None), [StepState.SKIPPED, "kept"]),
+            ((None, MQTT_CLIENT_GROUP), [StepState.SKIPPED, "kept"]),
+            ((MQTT_CLIENT_GROUP, MQTT_CLIENT_GROUP), [StepState.SKIPPED, "kept"]),
         ],
         ids=["new-installation", "legacy", "mixed", "partial-explicit", "subscriber-explicit", "explicit"],
     )
     @pytest.mark.parametrize("client_group", [None, "", "$all", MQTT_CLIENT_GROUP])
-    def test_permission_bindings_step(
-        self, mocked_cmd, mocked_responses: responses, mocker, caplog, binding_groups, expected_step, client_group
+    def test_permission_bindings_cleanup(
+        self, mocked_cmd, mocked_responses: responses, mocker, caplog, real_workflow_displays,
+        binding_groups, expected_step, client_group,
     ):
-        """Enable never writes bindings, removes '$all' ones, and ignores --eg-client-group."""
+        """Enable never writes bindings, removes '$all' ones, and ignores --eg-client-group.
+
+        Progress lists permission bindings only when earlier versions left some to clean up.
+        """
         f = self._make_enable_fixtures()
-        workflow_display = mocker.patch("azext_edge.edge.providers.orchestration.mgmt_actions.WorkflowDisplay")
         mocker.patch.object(MgmtActions, "_resolve_dataflow_auth_identity", return_value="principal")
         mocker.patch.object(MgmtActions, "_setup_role_assignments", return_value={})
         self._register_enable_mocks(mocked_responses, f, binding_groups=binding_groups)
@@ -2859,10 +2879,17 @@ class TestEnable:
             wait_sec=0,
         )
 
-        display = workflow_display.return_value.__enter__.return_value
-        display.update_step.assert_any_call(
-            f"Event Grid Namespace ({f['ns_name']})", "Permission bindings", *expected_step
+        eg_steps = next(
+            steps
+            for display in real_workflow_displays
+            for category, steps in display._steps.items()
+            if category.startswith("Event Grid")
         )
+        if expected_step:
+            assert list(eg_steps) == ["Topic space", "Permission bindings"]
+            assert eg_steps["Permission bindings"] == expected_step
+        else:
+            assert list(eg_steps) == ["Topic space"]
         assert ("--eg-client-group is ignored" in caplog.text) is (client_group is not None)
         binding_calls = [call for call in mocked_responses.calls if "/permissionBindings/" in call.request.url]
         assert not any(call.request.method == responses.PUT for call in binding_calls)
@@ -2895,14 +2922,8 @@ class TestEnable:
         assert len(binding_warnings) == 2
         assert min(binding_warnings) > closes[-1]
 
-    def test_binding_warnings_logged_when_cleanup_fails(self, mocked_cmd, mocked_responses: responses, mocker):
-        """Removals completed before a failed delete are still reported once the display closes."""
-        f = self._make_enable_fixtures()
-        events = []
-        workflow_display = mocker.patch("azext_edge.edge.providers.orchestration.mgmt_actions.WorkflowDisplay")
-        workflow_display.return_value.__exit__.side_effect = lambda *_: events.append("display closed")
-        mgmt_logger = mocker.patch("azext_edge.edge.providers.orchestration.mgmt_actions.logger")
-        mgmt_logger.warning.side_effect = lambda message, *_: events.append(message)
+    def _register_failed_cleanup_mocks(self, mocked_responses: responses, f: dict) -> None:
+        """Legacy '$all' bindings where the publisher delete succeeds and the subscriber delete is denied."""
         rg, ns_name = f["rg"], f["ns_name"]
         mocked_responses.add(
             responses.GET, _build_iotops_endpoint(f["instance_name"], rg), json=f["instance_response"],
@@ -2929,9 +2950,19 @@ class TestEnable:
                     json={"error": {"code": "AuthorizationFailed", "message": "Denied"}},
                 )
 
+    def test_binding_warnings_logged_when_cleanup_fails(self, mocked_cmd, mocked_responses: responses, mocker):
+        """Removals completed before a failed delete are still reported once the display closes."""
+        f = self._make_enable_fixtures()
+        events = []
+        workflow_display = mocker.patch("azext_edge.edge.providers.orchestration.mgmt_actions.WorkflowDisplay")
+        workflow_display.return_value.__exit__.side_effect = lambda *_: events.append("display closed")
+        mgmt_logger = mocker.patch("azext_edge.edge.providers.orchestration.mgmt_actions.logger")
+        mgmt_logger.warning.side_effect = lambda message, *_: events.append(message)
+        self._register_failed_cleanup_mocks(mocked_responses, f)
+
         with pytest.raises(HttpResponseError, match="Denied"):
             MgmtActions(cmd=mocked_cmd).enable(
-                name=f["instance_name"], resource_group_name=rg, eg_resource_id=f["eg_rid"], wait_sec=0,
+                name=f["instance_name"], resource_group_name=f["rg"], eg_resource_id=f["eg_rid"], wait_sec=0,
             )
 
         removal = (
@@ -2940,6 +2971,95 @@ class TestEnable:
         )
         assert removal in events
         assert events.index(removal) > max(index for index, event in enumerate(events) if event == "display closed")
+
+    def test_failed_cleanup_marks_bindings_step(self, mocked_cmd, mocked_responses: responses, real_workflow_displays):
+        """A failed legacy delete shows on the permission bindings step."""
+        f = self._make_enable_fixtures()
+        self._register_failed_cleanup_mocks(mocked_responses, f)
+
+        with pytest.raises(HttpResponseError, match="Denied"):
+            MgmtActions(cmd=mocked_cmd).enable(
+                name=f["instance_name"], resource_group_name=f["rg"], eg_resource_id=f["eg_rid"], wait_sec=0,
+            )
+
+        eg_steps = next(
+            steps
+            for display in real_workflow_displays
+            for category, steps in display._steps.items()
+            if category.startswith("Event Grid")
+        )
+        assert eg_steps["Permission bindings"][0] == StepState.FAILED
+
+    @pytest.mark.parametrize(
+        "second_read, expected_step, expected_group",
+        [
+            ("replaced", [StepState.SKIPPED, "kept"], MQTT_CLIENT_GROUP),
+            ("deleted", [StepState.SKIPPED, "not found"], ""),
+        ],
+    )
+    def test_rechecks_binding_before_deleting(
+        self, mocked_cmd, mocked_responses: responses, mocker, real_workflow_displays,
+        second_read, expected_step, expected_group,
+    ):
+        """A binding that changes after the Analyzing read is judged by its current state."""
+        f = self._make_enable_fixtures()
+        mocker.patch.object(MgmtActions, "_resolve_dataflow_auth_identity", return_value="principal")
+        mocker.patch.object(MgmtActions, "_setup_role_assignments", return_value={})
+        self._register_enable_mocks(mocked_responses, f)
+        pub_url = _build_eg_endpoint(f["ns_name"], f["rg"], sub_resource=f"/permissionBindings/{f['pub_name']}")
+        mocked_responses.remove(responses.GET, pub_url)
+        mocked_responses.add(
+            responses.GET, pub_url,
+            json=_build_permission_binding_response(f["pub_name"], "Publisher", f["ts_name"], "$all"),
+        )
+        if second_read == "replaced":
+            mocked_responses.add(
+                responses.GET, pub_url,
+                json=_build_permission_binding_response(f["pub_name"], "Publisher", f["ts_name"], MQTT_CLIENT_GROUP),
+            )
+        else:
+            mocked_responses.add(responses.GET, pub_url, json={"error": {"code": "ResourceNotFound"}}, status=404)
+
+        result = MgmtActions(cmd=mocked_cmd).enable(
+            name=f["instance_name"], resource_group_name=f["rg"], eg_resource_id=f["eg_rid"], wait_sec=0,
+        )
+
+        assert not any(call.request.method == responses.DELETE for call in mocked_responses.calls)
+        assert result["eventGrid"]["permissionBindings"]["publisher"]["clientGroup"] == expected_group
+        eg_steps = next(
+            steps
+            for display in real_workflow_displays
+            for category, steps in display._steps.items()
+            if category.startswith("Event Grid")
+        )
+        assert eg_steps["Permission bindings"] == expected_step
+
+    def test_denied_binding_read_stops_before_changes(
+        self, mocked_cmd, mocked_responses: responses, real_workflow_displays
+    ):
+        """A binding read that fails during Analyzing stops enable before it changes anything."""
+        f = self._make_enable_fixtures()
+        rg, ns_name = f["rg"], f["ns_name"]
+        mocked_responses.add(
+            responses.GET, _build_iotops_endpoint(f["instance_name"], rg), json=f["instance_response"],
+        )
+        mocked_responses.add(
+            responses.GET, _build_eg_endpoint(ns_name, rg),
+            json=_build_namespace_response(ns_name, rg, mqtt_hostname=f["hostname"]),
+        )
+        mocked_responses.add(
+            responses.GET, _build_eg_endpoint(ns_name, rg, sub_resource=f"/permissionBindings/{f['pub_name']}"),
+            status=403, json={"error": {"code": "AuthorizationFailed", "message": "Denied"}},
+        )
+
+        with pytest.raises(HttpResponseError, match="Denied"):
+            MgmtActions(cmd=mocked_cmd).enable(
+                name=f["instance_name"], resource_group_name=rg, eg_resource_id=f["eg_rid"], wait_sec=0,
+            )
+
+        assert all(call.request.method == responses.GET for call in mocked_responses.calls)
+        analyzing = real_workflow_displays[0]._steps["Analyzing"]
+        assert analyzing["EG namespace validation"][0] == StepState.FAILED
 
     @pytest.mark.parametrize("version", ["1.0.0", ""], ids=["below-minimum", "empty-string"])
     def test_invalid_version(self, mocked_cmd, mocked_responses: responses, version: str):
@@ -3232,6 +3352,7 @@ class TestDisable:
         resp_dataflow_orphaned: bool = False,
         aio_resources_not_found: bool = False,
         eg_not_found: bool = False,
+        bindings_found: Tuple[bool, bool] = (True, True),
         ep_not_found: bool = False,
         extra_adr_endpoints: Optional[dict] = None,
     ) -> None:
@@ -3392,26 +3513,18 @@ class TestDisable:
                 json={"name": f["ts_name"]} if not eg_not_found else {"error": {"code": "ResourceNotFound"}},
                 status=eg_probe_status,
             )
-            mocked_responses.add(
-                method=responses.GET,
-                url=_build_eg_endpoint(
-                    f["eg_ns_name"], f["eg_rg"],
-                    subscription_id=f["eg_sub"],
-                    sub_resource=f"/permissionBindings/{f['pub_name']}",
-                ),
-                json={"name": f["pub_name"]} if not eg_not_found else {"error": {"code": "ResourceNotFound"}},
-                status=eg_probe_status,
-            )
-            mocked_responses.add(
-                method=responses.GET,
-                url=_build_eg_endpoint(
-                    f["eg_ns_name"], f["eg_rg"],
-                    subscription_id=f["eg_sub"],
-                    sub_resource=f"/permissionBindings/{f['sub_name']}",
-                ),
-                json={"name": f["sub_name"]} if not eg_not_found else {"error": {"code": "ResourceNotFound"}},
-                status=eg_probe_status,
-            )
+            for binding_name, found in zip((f["pub_name"], f["sub_name"]), bindings_found):
+                binding_found = found and not eg_not_found
+                mocked_responses.add(
+                    method=responses.GET,
+                    url=_build_eg_endpoint(
+                        f["eg_ns_name"], f["eg_rg"],
+                        subscription_id=f["eg_sub"],
+                        sub_resource=f"/permissionBindings/{binding_name}",
+                    ),
+                    json={"name": binding_name} if binding_found else {"error": {"code": "ResourceNotFound"}},
+                    status=200 if binding_found else 404,
+                )
 
         # 4. AIO resource deletion (response dataflow, graph, endpoint)
         # IoT Ops begin_delete accepts only 202/204; use 204 with no body.
@@ -3481,28 +3594,18 @@ class TestDisable:
         # 6. EG resource deletion (only if EG resources were found during discovery)
         # EG begin_delete accepts 200/202/204 and uses _stream=True; use 200 with json body.
         if f["mgmt_endpoints"] and not eg_not_found:
-            # Permission binding pub DELETE
-            mocked_responses.add(
-                method=responses.DELETE,
-                url=_build_eg_endpoint(
-                    f["eg_ns_name"], f["eg_rg"],
-                    subscription_id=f["eg_sub"],
-                    sub_resource=f"/permissionBindings/{f['pub_name']}",
-                ),
-                json={},
-                status=200,
-            )
-            # Permission binding sub DELETE
-            mocked_responses.add(
-                method=responses.DELETE,
-                url=_build_eg_endpoint(
-                    f["eg_ns_name"], f["eg_rg"],
-                    subscription_id=f["eg_sub"],
-                    sub_resource=f"/permissionBindings/{f['sub_name']}",
-                ),
-                json={},
-                status=200,
-            )
+            binding_names = [name for name, found in zip((f["pub_name"], f["sub_name"]), bindings_found) if found]
+            for binding_name in binding_names:
+                mocked_responses.add(
+                    method=responses.DELETE,
+                    url=_build_eg_endpoint(
+                        f["eg_ns_name"], f["eg_rg"],
+                        subscription_id=f["eg_sub"],
+                        sub_resource=f"/permissionBindings/{binding_name}",
+                    ),
+                    json={},
+                    status=200,
+                )
             # Topic space DELETE
             mocked_responses.add(
                 method=responses.DELETE,
@@ -3682,6 +3785,48 @@ class TestDisable:
         # resp DELETE + graph DELETE + ep DELETE + ADR PUT = 11
         # No EG DELETEs since resources weren't found
         assert len(mocked_responses.calls) == 11
+
+    _REMOVED = [StepState.COMPLETE, "removed"]
+    _NOT_FOUND = [StepState.SKIPPED, "not found"]
+
+    @pytest.mark.parametrize(
+        "scenario, expected_eg_steps",
+        [
+            ("new-installation", {"Topic space": _REMOVED}),
+            ("legacy", {"Permission bindings": _REMOVED, "Topic space": _REMOVED}),
+            ("publisher-only", {"Permission bindings": _REMOVED, "Topic space": _REMOVED}),
+            ("subscriber-only", {"Permission bindings": _REMOVED, "Topic space": _REMOVED}),
+            ("eg-removed", {"Topic space": _NOT_FOUND}),
+            ("no-event-grid", {"Topic space": _NOT_FOUND}),
+        ],
+    )
+    def test_permission_bindings_step_only_when_found(
+        self, mocked_cmd, mocked_responses: responses, mocker, real_workflow_displays, scenario, expected_eg_steps
+    ):
+        """The teardown display lists permission bindings only when there are bindings to remove."""
+        f = self._make_disable_fixtures(include_mgmt_endpoint=scenario != "no-event-grid")
+        mocker.patch(self.PROMPT_TARGET, return_value=True)
+        bindings_found = {
+            "new-installation": (False, False), "publisher-only": (True, False), "subscriber-only": (False, True),
+        }.get(scenario, (True, True))
+        self._register_disable_mocks(
+            mocked_responses, f, bindings_found=bindings_found, eg_not_found=scenario == "eg-removed",
+        )
+
+        self._call_disable(mocked_cmd, f)
+
+        eg_steps = next(
+            steps
+            for display in real_workflow_displays
+            for category, steps in display._steps.items()
+            if category.startswith("Event Grid")
+        )
+        assert eg_steps == expected_eg_steps
+        binding_deletes = [
+            call for call in mocked_responses.calls
+            if call.request.method == responses.DELETE and "/permissionBindings/" in call.request.url
+        ]
+        assert len(binding_deletes) == (sum(bindings_found) if "Permission bindings" in expected_eg_steps else 0)
 
     def test_no_adr_namespace_ref(self, mocked_cmd, mocked_responses: responses):
         """Instance missing adrNamespaceRef — returns early with no deletions."""

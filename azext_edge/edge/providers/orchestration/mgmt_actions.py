@@ -5,7 +5,7 @@
 # ----------------------------------------------------------------------------------------------
 
 import json
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Tuple
 
@@ -93,12 +93,17 @@ def _deferred_warnings() -> Iterator[List[str]]:
             logger.warning(warning)
 
 
-def _get_permission_bindings_step(result: Dict) -> Tuple[StepState, str]:
+def _get_permission_bindings_steps(existing_bindings: Dict[str, Optional[Dict]]) -> List[str]:
+    # Earlier versions created these bindings. Progress lists them only when some remain to clean up.
+    return ["Permission bindings"] if any(existing_bindings.values()) else []
+
+
+def _get_permission_bindings_state(result: Dict) -> Tuple[StepState, str]:
     if result["removed"]:
         return StepState.COMPLETE, "removed"
     if result["publisher"]["exists"] or result["subscriber"]["exists"]:
         return StepState.SKIPPED, "kept"
-    return StepState.SKIPPED, "not needed"
+    return StepState.SKIPPED, "not found"
 
 
 def _build_graph_rules_config(topic_prefix_regex: str) -> List[Dict]:
@@ -324,6 +329,7 @@ class MgmtActions(EventGridProviderBase):
             # Validate EG namespace (format, existence, topic spaces, MQTT hostname)
             with display.step_scope("Analyzing", "EG namespace validation"):
                 eg_ctx = self._validate_eg_namespace(eg_resource_id)
+                existing_bindings = self._get_mgmt_permission_bindings(eg_ctx, instance_resource_id)
                 display.update_step("Analyzing", "EG namespace validation", StepState.COMPLETE, "done")
 
             # Extract extendedLocation from instance (needed for AIO child resources)
@@ -347,7 +353,7 @@ class MgmtActions(EventGridProviderBase):
         cat_roles = "Role Assignments"
 
         config_cats: Dict[str, List[str]] = {
-            cat_eg: ["Topic space", "Permission bindings"],
+            cat_eg: ["Topic space", *_get_permission_bindings_steps(existing_bindings)],
             cat_adr: ["Managed identity", "Management endpoint"],
         }
         if not skip_role_assignments:
@@ -369,15 +375,15 @@ class MgmtActions(EventGridProviderBase):
                 else:
                     display.update_step(cat_eg, "Topic space", StepState.COMPLETE, "created")
 
-            with display.step_scope(cat_eg, "Permission bindings"):
-                permission_bindings_result = self._remove_legacy_eg_permission_bindings(
-                    eg_ctx=eg_ctx,
-                    instance_resource_id=instance_resource_id,
-                    warnings=warnings,
-                    **kwargs,
-                )
-                step_state, step_detail = _get_permission_bindings_step(permission_bindings_result)
-                display.update_step(cat_eg, "Permission bindings", step_state, step_detail)
+            permission_bindings_result = self._clean_up_legacy_permission_bindings(
+                display=display,
+                category=cat_eg,
+                eg_ctx=eg_ctx,
+                instance_resource_id=instance_resource_id,
+                existing_bindings=existing_bindings,
+                warnings=warnings,
+                **kwargs,
+            )
 
             # ADR namespace — enable system MI + configure management endpoint
             display.update_step(cat_adr, "Managed identity", StepState.ACTIVE)
@@ -990,7 +996,7 @@ class MgmtActions(EventGridProviderBase):
         teardown_cats: Dict[str, List[str]] = {
             cat_aio: ["Response dataflow", "Dataflow graph", "EG dataflow endpoint"],
             cat_adr: ["Management endpoint"],
-            eg_ns_label: ["Permission bindings", "Topic space"],
+            eg_ns_label: (["Permission bindings"] if pub_exists or sub_exists else []) + ["Topic space"],
         }
         with WorkflowDisplay(
             "Management Actions Disablement", teardown_cats, transient=False, no_progress=no_progress,
@@ -1170,10 +1176,10 @@ class MgmtActions(EventGridProviderBase):
         """Delete EG permission bindings and topic space."""
         if not eg_ctx:
             logger.info("EG namespace not discovered from ADR — skipping EG resource cleanup.")
-            display.update_step(category, "Permission bindings", StepState.SKIPPED, "not found")
             display.update_step(category, "Topic space", StepState.SKIPPED, "not found")
             return
 
+        # The progress display lists permission bindings only when there are bindings to remove.
         if pub_exists or sub_exists:
             with display.step_scope(category, "Permission bindings"):
                 if pub_exists:
@@ -1197,8 +1203,6 @@ class MgmtActions(EventGridProviderBase):
                         **kwargs,
                     )
                 display.update_step(category, "Permission bindings", StepState.COMPLETE, "removed")
-        else:
-            display.update_step(category, "Permission bindings", StepState.SKIPPED, "not found")
 
         if ts_exists:
             with display.step_scope(category, "Topic space"):
@@ -1406,31 +1410,70 @@ class MgmtActions(EventGridProviderBase):
         result["exists"] = result["publisher"]["exists"] and result["subscriber"]["exists"]
         return result
 
+    def _get_permission_binding(self, eg_ctx: EgNamespaceContext, binding_name: str) -> Optional[Dict]:
+        try:
+            return self.eventgrid_mgmt_client.permission_bindings.get(
+                resource_group_name=eg_ctx.resource_group_name,
+                namespace_name=eg_ctx.namespace_name,
+                permission_binding_name=binding_name,
+            )
+        except ResourceNotFoundError:
+            return None
+
+    def _get_mgmt_permission_bindings(
+        self, eg_ctx: EgNamespaceContext, instance_resource_id: str
+    ) -> Dict[str, Optional[Dict]]:
+        """Get the instance's management action permission bindings, or None for each that does not exist."""
+        return {
+            key: self._get_permission_binding(eg_ctx, get_mgmt_actions_resource_name(purpose, instance_resource_id))
+            for purpose, key in (("pub", "publisher"), ("sub", "subscriber"))
+        }
+
+    def _clean_up_legacy_permission_bindings(
+        self,
+        display: WorkflowDisplay,
+        category: str,
+        eg_ctx: EgNamespaceContext,
+        instance_resource_id: str,
+        existing_bindings: Dict[str, Optional[Dict]],
+        warnings: List[str],
+        **kwargs,
+    ) -> Dict:
+        """Run the legacy binding cleanup, under its own progress step only when bindings exist."""
+        has_step = any(existing_bindings.values())
+        with display.step_scope(category, "Permission bindings") if has_step else nullcontext():
+            result = self._remove_legacy_eg_permission_bindings(
+                eg_ctx=eg_ctx,
+                instance_resource_id=instance_resource_id,
+                existing_bindings=existing_bindings,
+                warnings=warnings,
+                **kwargs,
+            )
+            if has_step:
+                display.update_step(category, "Permission bindings", *_get_permission_bindings_state(result))
+        return result
+
     def _remove_legacy_eg_permission_bindings(
         self,
         eg_ctx: EgNamespaceContext,
         instance_resource_id: str,
+        existing_bindings: Dict[str, Optional[Dict]],
         warnings: List[str],
         **kwargs,
     ) -> Dict:
         """Remove the '$all' permission bindings created by earlier versions of enable.
 
         Event Grid authorizes managed identities through Azure RBAC, so enable creates no
-        permission bindings. Bindings for any other client group are kept.
+        permission bindings. Bindings for any other client group are kept. Only bindings found
+        in existing_bindings are checked, which keeps new installations to the earlier read.
         """
         result: Dict = {"removed": []}
         kept: List[Tuple[str, str]] = []
         try:
             for purpose, key in (("pub", "publisher"), ("sub", "subscriber")):
                 binding_name = get_mgmt_actions_resource_name(purpose, instance_resource_id)
-                try:
-                    existing = self.eventgrid_mgmt_client.permission_bindings.get(
-                        resource_group_name=eg_ctx.resource_group_name,
-                        namespace_name=eg_ctx.namespace_name,
-                        permission_binding_name=binding_name,
-                    )
-                except ResourceNotFoundError:
-                    existing = None
+                # Read again right before deciding, since the binding can change after the earlier read.
+                existing = self._get_permission_binding(eg_ctx, binding_name) if existing_bindings[key] else None
 
                 client_group = (existing.get("properties", {}).get("clientGroupName") if existing else None) or ""
                 if existing and _is_all_clients_group(client_group):

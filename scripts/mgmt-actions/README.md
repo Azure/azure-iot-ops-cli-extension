@@ -101,7 +101,7 @@ az resource delete --ids "<permission-binding-resource-id>" "<permission-binding
 
 Re-running `enable` with an upgraded CLI also removes them, but pass the same options used originally, because omitted options fall back to their defaults. Without the original `--mi-user-assigned`, the dataflow endpoint switches to the extension identity. Unless `--skip-ra` is passed, that identity gets the roles, and omitting the original `--adr-role-ids` or `--ops-role-ids` assigns any missing default roles. Without the original `--dataflow-profile`, enable looks in the default profile and tries to create the request graph and response dataflow there.
 
-Clients authorized only by those bindings lose access to the management action topics. The Activity Log records each deletion.
+Clients authorized only by those bindings lose access to the management action topics. The Activity Log records each deletion. To restore access for those clients, create a permission binding for a client group that contains them.
 
 Re-running enable keeps permission bindings for other client groups and all role assignments, and warns with a delete command for those bindings. `disable` removes both management-action bindings whatever their client group.
 
