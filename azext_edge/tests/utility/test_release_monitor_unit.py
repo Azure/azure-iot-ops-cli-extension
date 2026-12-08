@@ -36,14 +36,19 @@ def branch(monkeypatch, monitor):
     return importlib.import_module("branch_health")
 
 
-def branch_selection(branch, monitor, mocker, tmp_path, cloud="public", track="ga"):
+def branch_selection(branch, monitor, mocker, tmp_path, cloud="public", track="ga", train=None):
     mocker.patch.object(branch.subprocess, "run", return_value=Mock(stdout=f"{SOURCE}\trefs/heads/dev\n"))
     mocker.patch.object(monitor, "download", return_value=b'VERSION = "2.12.0b1"\n')
     runtime = profile("1.5.45", cloud)
     if cloud == "fairfax":
         runtime["template"] = monitor.TEMPLATE.format("")
     if track == "preview":
-        runtime = {**runtime, "train": "preview", "template": monitor.TEMPLATE.format("_preview")}
+        runtime = {
+            **runtime, "version": "1.6.0-preview.103", "milestone": "1.6", "train": "preview",
+            "template": monitor.TEMPLATE.format("_preview"),
+        }
+    if train:
+        runtime["train"] = train
     mocker.patch.object(monitor, "runtime_profile", return_value=runtime)
     return branch.resolve(tmp_path / "history", cloud, track, AUTOMATION, 1)
 
@@ -59,6 +64,22 @@ def test_branch_selection_records_product_and_automation_and_never_reresolves(
     monitor.write_json(saved, selected)
     branch.subprocess.run.side_effect = AssertionError("A retry must never look up moving dev")
     assert branch.resolve(saved.parents[1], cloud, track, AUTOMATION, 2) == selected
+
+
+@pytest.mark.parametrize("cloud,track", [("public", "ga"), ("fairfax", "ga"), ("public", "preview")])
+def test_branch_selection_accepts_the_bundled_integration_train(branch, monitor, mocker, tmp_path, cloud, track):
+    selected = branch_selection(branch, monitor, mocker, tmp_path, cloud, track, train="integration")
+    assert selected["runtime"]["train"] == "integration"
+    assert monitor.runtime_profile.call_args.kwargs == {"branch": True}
+    with pytest.raises(ValueError, match="fixed logical track"):
+        branch.validate_manifest({**selected, "runtime": {**selected["runtime"], "train": "dev"}})
+
+
+def test_branch_preview_track_rejects_a_ga_runtime_version(branch, monitor, mocker, tmp_path):
+    selected = branch_selection(branch, monitor, mocker, tmp_path, track="preview")
+    runtime = {**selected["runtime"], "version": "1.6.0"}
+    with pytest.raises(ValueError, match="fixed logical track"):
+        branch.validate_manifest({**selected, "runtime": runtime, "runtimes": {"preview": runtime}})
 
 
 @pytest.mark.parametrize("failure", ["missing", "source", "cloud", "automation", "run", "fairfax-preview"])
@@ -198,7 +219,7 @@ def test_fixed_branch_wrappers_cannot_override_source_cloud_or_runtime():
         assert {item["name"] for item in pipeline["parameters"]} <= {"mode", "pythonVersions", "clusterRegion"}
         parameters = pipeline["stages"][0]["parameters"]
         assert (parameters["cloud"], parameters["track"]) == (definition["cloud"], definition["track"])
-        assert bool(pipeline["schedules"]) == (definition["cloud"] == "public")
+        assert bool(pipeline["schedules"]) is True
         assert "Runtime" not in definition["name"]
     template = yaml.safe_load((ROOT / ".azure-devops/templates/branch-health-stages.yml").read_text())
     checks = next(item for item in template["stages"] if "${{ each check in split('Lint,Unit', ',') }}" in item)
@@ -231,11 +252,12 @@ def test_health_pipeline_runs_only_the_selected_mode():
     assert "runIntegration" not in str(pipeline)
 
 
-def test_daily_health_schedules_are_public_dev_only_and_fairfax_stays_held():
+def test_daily_health_schedules_run_on_dev_and_fairfax_release_health_stays_held():
     schedules = {
         "release-monitor.yml": "0 0 * * *", "release-monitor-v2.yml": "0 8 * * *",
         "release-monitor-v3.yml": "0 16 * * *", "release-monitor-preview.yml": "0 20 * * *",
         "branch-health.yml": "0 4 * * *", "branch-health-preview.yml": "0 12 * * *",
+        "branch-health-fairfax.yml": "0 14 * * *",
     }
     for filename, cron in schedules.items():
         pipeline = yaml.safe_load((ROOT / ".azure-devops" / filename).read_text())
@@ -248,7 +270,7 @@ def test_daily_health_schedules_are_public_dev_only_and_fairfax_stays_held():
         assert parameters["pythonVersions"]["default"] == ["3.13"]
     for filename in (
         "release-monitor-fairfax.yml", "release-monitor-fairfax-v2.yml", "release-monitor-fairfax-v3.yml",
-        "release-monitor-fairfax-preview.yml", "branch-health-fairfax.yml",
+        "release-monitor-fairfax-preview.yml",
     ):
         assert yaml.safe_load((ROOT / ".azure-devops" / filename).read_text())["schedules"] == []
 
@@ -685,6 +707,29 @@ def test_runtime_metadata_is_parsed_without_executing_release_code(monitor):
         "version": "1.5.77", "train": "stable", "milestone": "1.5",
         "template": monitor.TEMPLATE.format(""),
     }
+
+
+def test_only_branch_runtime_accepts_integration_train_matching_its_version(monitor):
+    def source(version, train):
+        return f"{{'VERSIONS': {{'iotOperations': '{version}'}}, 'TRAINS': {{'iotOperations': '{train}'}}}}"
+
+    preview = monitor.TEMPLATE.format("_preview")
+    assert monitor.parse_runtime_profile(source("1.5.82", "integration"), "public", branch=True)["train"] == (
+        "integration"
+    )
+    assert monitor.parse_runtime_profile(
+        source("1.6.0-preview.103", "integration"), "public", "preview", preview, branch=True,
+    )["train"] == "integration"
+    with pytest.raises(monitor.NonStableRuntime):
+        monitor.parse_runtime_profile(source("1.5.82", "integration"), "public")
+    with pytest.raises(ValueError, match="preview release train"):
+        monitor.parse_runtime_profile(source("1.6.0-preview.103", "integration"), "public", "preview", preview)
+    with pytest.raises(monitor.NonStableRuntime):
+        monitor.parse_runtime_profile(source("1.6.0-preview.103", "integration"), "public", branch=True)
+    with pytest.raises(ValueError, match="preview release train"):
+        monitor.parse_runtime_profile(source("1.6.0", "integration"), "public", "preview", preview, branch=True)
+    with pytest.raises(monitor.NonStableRuntime):
+        monitor.parse_runtime_profile(source("1.5.82", "dev"), "public", branch=True)
 
 
 def test_fairfax_runtime_profile_falls_back_to_shared_template(monitor, mocker):

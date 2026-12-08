@@ -262,6 +262,9 @@ The fixed definitions in [branch-health.json](../.azure-devops/branch-health.jso
 * **Azure IoT Operations CLI - Branch Health (Fairfax GA)** — stable runtime.
 * **Azure IoT Operations CLI - Branch Health (Public Preview)** — preview runtime.
 
+Branch Health tests whichever train dev bundles (`stable`/`preview` or `integration`); the
+version still selects the GA or Preview track. Release Health accepts only `stable`/`preview`.
+
 There is no supported Fairfax Preview definition and no `Runtime` suffix. Definition YAML
 may run from the reviewed automation branch, but the product is always `refs/heads/dev`.
 Prepare freezes its SHA once per run; Build checks out that SHA independently, builds one
@@ -294,8 +297,9 @@ Definition setup requires authorizing the existing `iotupx-ops-integration` pool
 `sc-iot-ops-cli-public-it` (Public) or `sc-iot-ops-cli-fairfax-it` (Fairfax) service connection,
 and Public's existing shared Trust Bundle environment/exclusive lock. Profiles reuse
 the current subscriptions and resource groups, including Fairfax's `v1` group. No new
-secret variables are required. The reviewed Public daily schedules and held Fairfax
-plans are defined in the `.azure-devops/release-monitor*.yml` and `branch-health*.yml` wrappers.
+secret variables are required. The reviewed daily schedules (Public, plus Fairfax Branch
+Health) and held Fairfax Release Health plans are defined in the
+`.azure-devops/release-monitor*.yml` and `branch-health*.yml` wrappers.
 Retain all run artifacts through retries.
 Health-only definitions use repository property `reportBuildStatus: 'false'`: results
 remain in ADO/the dashboard instead of attaching health status to the automation commit.

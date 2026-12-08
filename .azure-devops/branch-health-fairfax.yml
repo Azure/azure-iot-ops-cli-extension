@@ -2,8 +2,12 @@
 
 trigger: none
 pr: none
-# Held: planned daily cron "0 14 * * *" (UTC); sovereign scheduling is not authorized.
-schedules: []
+schedules:
+  - cron: "0 14 * * *"
+    displayName: Daily Fairfax GA branch health (UTC)
+    branches:
+      include: [dev]
+    always: true
 name: ops-$(Build.BuildId)
 appendCommitMessageToRunName: false
 pool:

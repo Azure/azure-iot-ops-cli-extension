@@ -59,10 +59,11 @@ def validate_manifest(manifest, **expected):
         monitor.TEMPLATE.format(option[0])
         for option in monitor.runtime_template_options(channel, manifest["cloudKey"] == "fairfax")
     }
-    if (manifest.get("runtimes") != {channel: runtime} or runtime["train"] != channel
+    if (manifest.get("runtimes") != {channel: runtime} or runtime["train"] not in monitor.BRANCH_TRAINS[channel]
             or runtime["template"] not in templates
             or runtime["milestone"] != f"{parsed.major}.{parsed.minor}"
-            or channel == "stable" and (parsed.is_prerelease or parsed.is_devrelease)):
+            or channel == "stable" and (parsed.is_prerelease or parsed.is_devrelease)
+            or channel == "preview" and not parsed.is_prerelease):
         raise ValueError("Branch Health runtime does not match its fixed logical track.")
     wheel = manifest.get("wheel")
     if wheel is not None and (
@@ -100,7 +101,7 @@ def resolve(history, cloud, track, automation, attempt):
         ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign)
         and any(isinstance(target, ast.Name) and target.id == "VERSION" for target in node.targets)
     ]
-    runtime = monitor.runtime_profile(config["repository"], source_commit, cloud, TRACKS[(cloud, track)])
+    runtime = monitor.runtime_profile(config["repository"], source_commit, cloud, TRACKS[(cloud, track)], branch=True)
     if runtime is None:
         raise ValueError("Selected dev source has no runtime for this fixed track.")
     manifest = {

@@ -38,6 +38,8 @@ HOSTS = {
 }
 TEMPLATE = "azext_edge/edge/providers/orchestration/template{}.py"
 MAX_BYTES = 64 * 1024 * 1024
+# Branch Health tests whatever train dev bundles; published releases stay on their channel train.
+BRANCH_TRAINS = {"stable": {"stable", "integration"}, "preview": {"preview", "integration"}}
 
 
 class NonStableRuntime(ValueError):
@@ -138,7 +140,7 @@ def _contains_any_dictionary_key(source, names):
     return False
 
 
-def parse_runtime_profile(source, cloud, channel="stable", template=None):
+def parse_runtime_profile(source, cloud, channel="stable", template=None, branch=False):
     if channel not in {"stable", "preview"} or cloud != "public" and channel != "stable":
         raise ValueError("The selected cloud has no supported runtime channel.")
     options = runtime_template_options(channel, cloud == "fairfax")
@@ -154,14 +156,15 @@ def parse_runtime_profile(source, cloud, channel="stable", template=None):
     profile = runtime_identity(source, versions_variable, trains_variable)
     version = Version(profile["version"])
     profile.update(milestone=f"{version.major}.{version.minor}", template=TEMPLATE.format(suffix))
-    if channel == "stable" and (version.is_prerelease or version.is_devrelease or profile["train"] != "stable"):
+    trains = BRANCH_TRAINS[channel] if branch else {channel}
+    if channel == "stable" and (version.is_prerelease or version.is_devrelease or profile["train"] not in trains):
         raise NonStableRuntime("A monitored milestone must have a stable bundled runtime.")
-    if channel == "preview" and profile["train"] != "preview":
+    if channel == "preview" and (profile["train"] not in trains or branch and not version.is_prerelease):
         raise ValueError("The preview runtime must declare its preview release train.")
     return profile
 
 
-def runtime_profile(repository, source_commit, cloud, channel="stable"):
+def runtime_profile(repository, source_commit, cloud, channel="stable", branch=False):
     source_commit = commit(source_commit)
     for suffix, _, _ in runtime_template_options(channel, cloud == "fairfax"):
         template = TEMPLATE.format(suffix)
@@ -175,7 +178,7 @@ def runtime_profile(repository, source_commit, cloud, channel="stable"):
         if cloud == "fairfax" and not suffix and not _contains_any_dictionary_key(
                 source, {"FAIRFAX_VERSIONS", "FAIRFAX_TRAINS"}):
             return None
-        return parse_runtime_profile(source, cloud, channel, template)
+        return parse_runtime_profile(source, cloud, channel, template, branch)
     return None
 
 
@@ -353,7 +356,7 @@ def verify_wheel(path, manifest):
                 continue
             profile = parse_runtime_profile(
                 archive.read(runtime["template"]).decode("utf-8"), manifest["cloudKey"], channel,
-                runtime["template"],
+                runtime["template"], manifest.get("kind") == "branch",
             )
             if profile != runtime:
                 raise ValueError("Wheel runtime differs from the resolved release source.")
