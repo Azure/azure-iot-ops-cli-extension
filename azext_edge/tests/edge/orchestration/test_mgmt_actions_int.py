@@ -637,14 +637,15 @@ def test_mgmt_actions_lifecycle(request, mgmt_actions_setup, auth_mode: str) -> 
     endpoint_auth = enable_result["instance"]["dataflowEndpoint"]["authentication"]
     assert endpoint_auth["method"] == expected_method, f"unexpected endpoint auth: {endpoint_auth}"
 
-    # Permission bindings are created against the `$all` client group today.
-    # This block is expected to be removed alongside the binding creation itself.
-    assert enable_result["eventGrid"]["permissionBindings"]["publisher"]["name"]
-    assert enable_result["eventGrid"]["permissionBindings"]["subscriber"]["name"]
+    for binding in enable_result["eventGrid"]["permissionBindings"].values():
+        assert binding["exists"] is False
+        assert binding["clientGroup"] is None
 
     # --- Show reflects reality ---
     after_enable = run(f"az iot ops mgmt-actions show {common}")
     _assert_sub_resources_exist(after_enable)
+    for key in ("publisher", "subscriber"):
+        assert after_enable["eventGrid"]["permissionBindings"][key]["exists"] is False
 
     # --- Role assignments landed at Event Grid namespace scope ---
     # enable reports both principals it granted. Assert it claims the right
