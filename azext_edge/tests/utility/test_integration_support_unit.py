@@ -1008,8 +1008,13 @@ assert len(calls) == 2
     assert "candidate-import-verified" in result.stdout
 
 
-def test_runner_isolates_cli_imports_tests_config_and_working_directory(wheel, mocker, monkeypatch, tmp_path):
+@pytest.mark.parametrize("cloud", ["AzureCloud", "AzureUSGovernment"])
+def test_runner_isolates_cli_imports_tests_config_and_working_directory(
+        wheel, mocker, monkeypatch, tmp_path, cloud):
     archive, digest, target = wheel
+    mocker.patch("azure.cli.core.get_default_cli", return_value=SimpleNamespace(cloud=SimpleNamespace(name=cloud)))
+    monkeypatch.setenv("azext_edge_cloud", cloud)
+    monkeypatch.setenv("AZEXT_OPS_TEST_KIND", "")
     tests = tmp_path / "test-sources"
     tests.mkdir()
     (tests / "test_example_int.py").write_text("def test_example(): pass\n", encoding="utf-8")
@@ -1053,6 +1058,10 @@ def test_runner_isolates_cli_imports_tests_config_and_working_directory(wheel, m
     assert not any(arg.endswith("_unit.py") for arg in arguments)
     assert "--collect-only" in arguments
     assert (work / "pytest.ini").read_text() == "[pytest]\njunit_family = xunit1\n"
+    fairfax = cloud == "AzureUSGovernment"
+    assert ("azext_edge.tests._release_monitor" in arguments) == fairfax
+    assert (target / "azext_edge/tests/_release_monitor.py").is_file() == fairfax
+    assert os.environ["AZEXT_OPS_TEST_KIND"] == ("integration" if fairfax else "")
 
 
 @pytest.mark.parametrize("selection,expected", [
@@ -1321,6 +1330,7 @@ def test_container_workflow_builds_once_for_both_channels_and_includes_runner():
     ignored = (ROOT / ".dockerignore").read_text().splitlines()
     assert "tools/" not in ignored
     assert "!tools/integration_runner.py" in ignored and "!.coveragerc" in ignored
+    assert "!tools/release_monitor_pytest.py" in ignored
     assert ".artifacts/" in ignored and "pytest.ini" in ignored and ".venv/" in ignored
     assert '"python-e2e-int"' in (ROOT / "Dockerfile").read_text()
 
