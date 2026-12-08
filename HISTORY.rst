@@ -7,6 +7,11 @@ Release History
 unreleased
 ==========
 
+* ``iot ops identity assign --usage schema``: Federate the ``aio-edge-registry`` service account on AIO 1.6 and later,
+  including previews. AIO 1.5 and earlier still use ``adr-schema-registry``. Users who already ran the command
+  on AIO 1.6 should run it again; the old ``adr-schema-registry`` credential is left in place, and the command
+  prints how to delete it.
+  ``iot ops clone`` now also copies ``aio-edge-registry`` federated credentials.
 * ``iot ops live-data enable``: Add ``--adr-reader-object-ids`` and ``--eg-subscriber-object-ids``
   as the preferred parameter names. Retain ``--user-object-ids`` and ``--subscriber-object-ids``
   as compatibility aliases; permissions and behavior are unchanged.
