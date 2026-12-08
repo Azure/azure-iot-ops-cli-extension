@@ -93,7 +93,7 @@ The script is idempotent — re-running it produces the same result.
 
 ADR and Dataflows use managed identities, which Event Grid authorizes through Azure RBAC, so `enable` creates no permission bindings. `--eg-client-group` is deprecated and ignored.
 
-Installations enabled by an earlier CLI without `--eg-client-group` can have legacy `$all` permission bindings for the instance. When `mgmt-actions show` finds them, it warns and prints the command that deletes just those bindings:
+Installations enabled by an earlier CLI with the default client group, `$all`, can have legacy permission bindings for the instance. When `mgmt-actions show` finds them, it warns and prints the command that deletes just those bindings:
 
 ```bash
 az resource delete --ids "<permission-binding-resource-id>" "<permission-binding-resource-id>"
@@ -103,7 +103,7 @@ Re-running `enable` with an upgraded CLI also removes them, but pass the same op
 
 Clients authorized only by those bindings lose access to the management action topics. The Activity Log records each deletion. To restore access for those clients, create a permission binding for a client group that contains them.
 
-Re-running enable keeps permission bindings for other client groups and all role assignments, and warns with a delete command for those bindings. `disable` removes both management-action bindings whatever their client group.
+Re-running enable keeps permission bindings for other client groups and all role assignments, and warns with a delete command for those bindings. If a legacy binding can't be removed, for example because of a resource lock, enable warns with its delete command and continues. `disable` removes both management-action bindings whatever their client group.
 
 ## Switching Protocols
 

@@ -36,6 +36,7 @@ from azext_edge.edge.util.az_client import (
     DEFAULT_DEVICEREGISTRY_MGMT_API_VERSION,
     DEFAULT_EVENTGRID_MGMT_API_VERSION,
     DEFAULT_IOTOPS_MGMT_API_VERSION,
+    OperationTimeoutError,
 )
 from azext_edge.edge.providers.orchestration.mgmt_actions import (
     EgNamespaceContext,
@@ -749,7 +750,15 @@ class TestRemoveLegacyEgPermissionBindings:
         assert sum(call.request.method == responses.DELETE for call in mocked_responses.calls) == len(legacy_names)
         assert not any(call.request.method == responses.PUT for call in mocked_responses.calls)
 
-    def test_reports_completed_removal_when_later_delete_fails(self, mocked_cmd, mocked_responses: responses):
+    @pytest.mark.parametrize(
+        "status, reason",
+        [(403, "AuthorizationFailed"), (409, "ScopeLocked"), (None, "timed out, may still finish")],
+        ids=["denied", "locked", "timed-out"],
+    )
+    def test_failed_delete_is_reported_and_kept(
+        self, mocked_cmd, mocked_responses: responses, mocker, status, reason
+    ):
+        """Cleanup is best effort: a binding that cannot be deleted is reported with its delete command and kept."""
         f = _make_base_fixtures()
         eg_ctx = _make_eg_ctx()
         existing_bindings = {}
@@ -760,13 +769,55 @@ class TestRemoveLegacyEgPermissionBindings:
             )
             existing_bindings[key] = _build_permission_binding_response(name, permission, f["ts_name"], "$all")
             mocked_responses.add(responses.GET, url, json=existing_bindings[key])
-            if purpose == "pub":
-                mocked_responses.add(responses.DELETE, url, status=204)
-            else:
+            if purpose == "sub" and status:
                 mocked_responses.add(
-                    responses.DELETE, url, status=403,
-                    json={"error": {"code": "AuthorizationFailed", "message": "Denied"}},
+                    responses.DELETE, url, status=status, json={"error": {"code": reason, "message": "Not allowed"}},
                 )
+            else:
+                mocked_responses.add(responses.DELETE, url, status=204)
+        if not status:
+            mocker.patch(
+                "azext_edge.edge.providers.orchestration.eg_provider_base.wait_for_terminal_state",
+                side_effect=[None, OperationTimeoutError("Timed out")],
+            )
+
+        warnings = []
+        result = MgmtActions(cmd=mocked_cmd)._remove_legacy_eg_permission_bindings(
+            eg_ctx=eg_ctx, instance_resource_id=f["instance_rid"], existing_bindings=existing_bindings,
+            warnings=warnings, wait_sec=0,
+        )
+
+        assert result["removed"] == [f["pub_name"]]
+        assert result["failed"] == [(f["sub_name"], reason)]
+        assert result["subscriber"] == {"name": f["sub_name"], "clientGroup": "$all", "exists": True}
+        namespace_id = _build_eg_resource_id(eg_ctx.namespace_name, eg_ctx.resource_group_name)
+        assert warnings == [
+            f"Removed legacy '$all' permission bindings: {f['pub_name']}. Clients authorized only by these "
+            "bindings lose access to this instance's management action topics.",
+            f"Could not remove legacy '$all' permission bindings: {f['sub_name']} ({reason}). Management actions "
+            "don't need them. To remove them, run:\n"
+            f'  az resource delete --ids "{namespace_id}/permissionBindings/{f["sub_name"]}"',
+        ]
+
+    def test_failure_warning_survives_later_read_error(self, mocked_cmd, mocked_responses: responses):
+        """A failed delete is still reported when reading the next binding then fails."""
+        f = _make_base_fixtures()
+        eg_ctx = _make_eg_ctx()
+        urls, existing_bindings = {}, {}
+        for purpose, key, permission in (("pub", "publisher", "Publisher"), ("sub", "subscriber", "Subscriber")):
+            name = f[f"{purpose}_name"]
+            urls[purpose] = _build_eg_endpoint(
+                eg_ctx.namespace_name, eg_ctx.resource_group_name, sub_resource=f"/permissionBindings/{name}",
+            )
+            existing_bindings[key] = _build_permission_binding_response(name, permission, f["ts_name"], "$all")
+        mocked_responses.add(responses.GET, urls["pub"], json=existing_bindings["publisher"])
+        mocked_responses.add(
+            responses.DELETE, urls["pub"], status=409, json={"error": {"code": "ScopeLocked", "message": "Locked"}},
+        )
+        mocked_responses.add(
+            responses.GET, urls["sub"], status=403,
+            json={"error": {"code": "AuthorizationFailed", "message": "Denied"}},
+        )
 
         warnings = []
         with pytest.raises(HttpResponseError, match="Denied"):
@@ -775,10 +826,10 @@ class TestRemoveLegacyEgPermissionBindings:
                 warnings=warnings, wait_sec=0,
             )
 
-        assert warnings == [
-            f"Removed legacy '$all' permission bindings: {f['pub_name']}. Clients authorized only by these "
-            "bindings lose access to this instance's management action topics."
-        ]
+        assert len(warnings) == 1
+        assert warnings[0].startswith(
+            f"Could not remove legacy '$all' permission bindings: {f['pub_name']} (ScopeLocked)."
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -2922,8 +2973,85 @@ class TestEnable:
         assert len(binding_warnings) == 2
         assert min(binding_warnings) > closes[-1]
 
-    def _register_failed_cleanup_mocks(self, mocked_responses: responses, f: dict) -> None:
-        """Legacy '$all' bindings where the publisher delete succeeds and the subscriber delete is denied."""
+    def _register_failed_cleanup_mocks(
+        self,
+        mocked_responses: responses,
+        f: dict,
+        failing_name: str,
+        binding_groups: Tuple[Optional[str], Optional[str]] = ("$all", "$all"),
+    ) -> None:
+        """Enable mocks for legacy '$all' bindings where deleting one of them is denied."""
+        self._register_enable_mocks(mocked_responses, f, binding_groups=binding_groups)
+        url = _build_eg_endpoint(f["ns_name"], f["rg"], sub_resource=f"/permissionBindings/{failing_name}")
+        mocked_responses.remove(responses.DELETE, url)
+        mocked_responses.add(
+            responses.DELETE, url, status=403, json={"error": {"code": "AuthorizationFailed", "message": "Denied"}},
+        )
+
+    def test_binding_warnings_logged_when_cleanup_fails(self, mocked_cmd, mocked_responses: responses, mocker):
+        """Cleanup warnings, including one for a failed delete, come after the display closes."""
+        f = self._make_enable_fixtures()
+        events = []
+        workflow_display = mocker.patch("azext_edge.edge.providers.orchestration.mgmt_actions.WorkflowDisplay")
+        workflow_display.return_value.__exit__.side_effect = lambda *_: events.append("display closed")
+        mgmt_logger = mocker.patch("azext_edge.edge.providers.orchestration.mgmt_actions.logger")
+        mgmt_logger.warning.side_effect = lambda message, *_: events.append(message)
+        mocker.patch.object(MgmtActions, "_resolve_dataflow_auth_identity", return_value="principal")
+        mocker.patch.object(MgmtActions, "_setup_role_assignments", return_value={})
+        self._register_failed_cleanup_mocks(mocked_responses, f, failing_name=f["sub_name"])
+
+        MgmtActions(cmd=mocked_cmd).enable(
+            name=f["instance_name"], resource_group_name=f["rg"], eg_resource_id=f["eg_rid"], wait_sec=0,
+        )
+
+        closes = [index for index, event in enumerate(events) if event == "display closed"]
+        binding_warnings = [
+            index for index, event in enumerate(events) if event.startswith(("Removed legacy", "Could not remove"))
+        ]
+        assert len(binding_warnings) == 2
+        assert min(binding_warnings) > closes[-1]
+
+    @pytest.mark.parametrize(
+        "binding_groups, failing, expected_step",
+        [
+            (("$all", "$all"), "sub", [StepState.SKIPPED, "partly removed"]),
+            (("$all", None), "pub", [StepState.SKIPPED, "not removed"]),
+        ],
+        ids=["one-of-two", "only-binding"],
+    )
+    def test_failed_cleanup_continues_enable(
+        self, mocked_cmd, mocked_responses: responses, mocker, real_workflow_displays,
+        binding_groups, failing, expected_step,
+    ):
+        """A binding that cannot be deleted shows on its step, and enable still finishes the setup."""
+        f = self._make_enable_fixtures()
+        mocker.patch.object(MgmtActions, "_resolve_dataflow_auth_identity", return_value="principal")
+        mocker.patch.object(MgmtActions, "_setup_role_assignments", return_value={})
+        self._register_failed_cleanup_mocks(
+            mocked_responses, f, failing_name=f[f"{failing}_name"], binding_groups=binding_groups,
+        )
+
+        result = MgmtActions(cmd=mocked_cmd).enable(
+            name=f["instance_name"], resource_group_name=f["rg"], eg_resource_id=f["eg_rid"], wait_sec=0,
+        )
+
+        steps_by_category = {
+            category.split(" (")[0]: steps
+            for display in real_workflow_displays
+            for category, steps in display._steps.items()
+        }
+        eg_steps = steps_by_category["Event Grid Namespace"]
+        aio_steps = steps_by_category["IoT Operations Instance"]
+        assert eg_steps["Permission bindings"] == expected_step
+        assert aio_steps["Response dataflow"][0] == StepState.COMPLETE
+        failing_key = "publisher" if failing == "pub" else "subscriber"
+        assert result["eventGrid"]["permissionBindings"][failing_key] == {
+            "name": f[f"{failing}_name"], "clientGroup": "$all", "exists": True,
+        }
+
+    def test_failed_recheck_marks_bindings_step(self, mocked_cmd, mocked_responses: responses, real_workflow_displays):
+        """An unexpected error reading a binding again before deleting it fails the permission bindings step."""
+        f = self._make_enable_fixtures()
         rg, ns_name = f["rg"], f["ns_name"]
         mocked_responses.add(
             responses.GET, _build_iotops_endpoint(f["instance_name"], rg), json=f["instance_response"],
@@ -2936,50 +3064,22 @@ class TestEnable:
             responses.GET, _build_eg_endpoint(ns_name, rg, sub_resource=f"/topicSpaces/{f['ts_name']}"),
             json=_build_topic_space_response(f["ts_name"], _get_expected_topic_templates(f["instance_name"])),
         )
-        for purpose, permission in (("pub", "Publisher"), ("sub", "Subscriber")):
-            name = f[f"{purpose}_name"]
-            url = _build_eg_endpoint(ns_name, rg, sub_resource=f"/permissionBindings/{name}")
-            mocked_responses.add(
-                responses.GET, url, json=_build_permission_binding_response(name, permission, f["ts_name"], "$all"),
-            )
-            if purpose == "pub":
-                mocked_responses.add(responses.DELETE, url, status=204)
-            else:
-                mocked_responses.add(
-                    responses.DELETE, url, status=403,
-                    json={"error": {"code": "AuthorizationFailed", "message": "Denied"}},
-                )
-
-    def test_binding_warnings_logged_when_cleanup_fails(self, mocked_cmd, mocked_responses: responses, mocker):
-        """Removals completed before a failed delete are still reported once the display closes."""
-        f = self._make_enable_fixtures()
-        events = []
-        workflow_display = mocker.patch("azext_edge.edge.providers.orchestration.mgmt_actions.WorkflowDisplay")
-        workflow_display.return_value.__exit__.side_effect = lambda *_: events.append("display closed")
-        mgmt_logger = mocker.patch("azext_edge.edge.providers.orchestration.mgmt_actions.logger")
-        mgmt_logger.warning.side_effect = lambda message, *_: events.append(message)
-        self._register_failed_cleanup_mocks(mocked_responses, f)
-
-        with pytest.raises(HttpResponseError, match="Denied"):
-            MgmtActions(cmd=mocked_cmd).enable(
-                name=f["instance_name"], resource_group_name=f["rg"], eg_resource_id=f["eg_rid"], wait_sec=0,
-            )
-
-        removal = (
-            f"Removed legacy '$all' permission bindings: {f['pub_name']}. Clients authorized only by these "
-            "bindings lose access to this instance's management action topics."
+        pub_url = _build_eg_endpoint(ns_name, rg, sub_resource=f"/permissionBindings/{f['pub_name']}")
+        mocked_responses.add(
+            responses.GET, pub_url,
+            json=_build_permission_binding_response(f["pub_name"], "Publisher", f["ts_name"], "$all"),
         )
-        assert removal in events
-        assert events.index(removal) > max(index for index, event in enumerate(events) if event == "display closed")
-
-    def test_failed_cleanup_marks_bindings_step(self, mocked_cmd, mocked_responses: responses, real_workflow_displays):
-        """A failed legacy delete shows on the permission bindings step."""
-        f = self._make_enable_fixtures()
-        self._register_failed_cleanup_mocks(mocked_responses, f)
+        mocked_responses.add(
+            responses.GET, pub_url, status=403, json={"error": {"code": "AuthorizationFailed", "message": "Denied"}},
+        )
+        mocked_responses.add(
+            responses.GET, _build_eg_endpoint(ns_name, rg, sub_resource=f"/permissionBindings/{f['sub_name']}"),
+            status=404, json={"error": {"code": "ResourceNotFound"}},
+        )
 
         with pytest.raises(HttpResponseError, match="Denied"):
             MgmtActions(cmd=mocked_cmd).enable(
-                name=f["instance_name"], resource_group_name=f["rg"], eg_resource_id=f["eg_rid"], wait_sec=0,
+                name=f["instance_name"], resource_group_name=rg, eg_resource_id=f["eg_rid"], wait_sec=0,
             )
 
         eg_steps = next(

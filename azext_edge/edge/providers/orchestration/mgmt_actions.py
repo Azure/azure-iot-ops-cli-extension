@@ -15,6 +15,7 @@ from knack.log import get_logger
 from rich.console import Console
 
 from ...util.az_client import (
+    OperationTimeoutError,
     get_eventgrid_mgmt_client,
     get_iotops_mgmt_client,
     get_registry_mgmt_client,
@@ -99,11 +100,19 @@ def _get_permission_bindings_steps(existing_bindings: Dict[str, Optional[Dict]])
 
 
 def _get_permission_bindings_state(result: Dict) -> Tuple[StepState, str]:
+    if result["failed"]:
+        return StepState.SKIPPED, "partly removed" if result["removed"] else "not removed"
     if result["removed"]:
         return StepState.COMPLETE, "removed"
     if result["publisher"]["exists"] or result["subscriber"]["exists"]:
         return StepState.SKIPPED, "kept"
     return StepState.SKIPPED, "not found"
+
+
+def _get_failure_reason(error: Exception) -> str:
+    if isinstance(error, HttpResponseError):
+        return getattr(error.error, "code", None) or str(error.status_code)
+    return "timed out, may still finish"
 
 
 def _build_graph_rules_config(topic_prefix_regex: str) -> List[Dict]:
@@ -1466,8 +1475,9 @@ class MgmtActions(EventGridProviderBase):
         Event Grid authorizes managed identities through Azure RBAC, so enable creates no
         permission bindings. Bindings for any other client group are kept. Only bindings found
         in existing_bindings are checked, which keeps new installations to the earlier read.
+        Removal is best effort: a binding that cannot be deleted is reported and kept.
         """
-        result: Dict = {"removed": []}
+        result: Dict = {"removed": [], "failed": []}
         kept: List[Tuple[str, str]] = []
         try:
             for purpose, key in (("pub", "publisher"), ("sub", "subscriber")):
@@ -1477,26 +1487,38 @@ class MgmtActions(EventGridProviderBase):
 
                 client_group = (existing.get("properties", {}).get("clientGroupName") if existing else None) or ""
                 if existing and _is_all_clients_group(client_group):
-                    _graceful_delete(
-                        lambda: self.eventgrid_mgmt_client.permission_bindings.begin_delete(
-                            resource_group_name=eg_ctx.resource_group_name,
-                            namespace_name=eg_ctx.namespace_name,
-                            permission_binding_name=binding_name,
-                        ),
-                        resource_desc=f"legacy permission binding '{binding_name}'",
-                        **kwargs,
-                    )
-                    result["removed"].append(binding_name)
-                    existing, client_group = None, ""
+                    try:
+                        _graceful_delete(
+                            lambda: self.eventgrid_mgmt_client.permission_bindings.begin_delete(
+                                resource_group_name=eg_ctx.resource_group_name,
+                                namespace_name=eg_ctx.namespace_name,
+                                permission_binding_name=binding_name,
+                            ),
+                            resource_desc=f"legacy permission binding '{binding_name}'",
+                            **kwargs,
+                        )
+                    except (HttpResponseError, OperationTimeoutError) as e:
+                        # A resource lock or a missing delete permission should not stop enable.
+                        result["failed"].append((binding_name, _get_failure_reason(e)))
+                    else:
+                        result["removed"].append(binding_name)
+                        existing, client_group = None, ""
                 elif existing:
                     kept.append((binding_name, client_group))
                 result[key] = {"name": binding_name, "clientGroup": client_group, "exists": existing is not None}
         finally:
-            # Report completed removals even when a later delete fails.
+            # Report what happened so far even when a later read fails.
             if result["removed"]:
                 warnings.append(
                     f"Removed legacy '$all' permission bindings: {', '.join(result['removed'])}. Clients authorized "
                     "only by these bindings lose access to this instance's management action topics."
+                )
+            if result["failed"]:
+                failed_bindings = ", ".join(f"{name} ({reason})" for name, reason in result["failed"])
+                failed_ids = [_get_permission_binding_id(eg_ctx, name) for name, _ in result["failed"]]
+                warnings.append(
+                    f"Could not remove legacy '$all' permission bindings: {failed_bindings}. Management actions "
+                    f"don't need them. To remove them, run:\n  {_get_delete_command(failed_ids)}"
                 )
 
         if kept:

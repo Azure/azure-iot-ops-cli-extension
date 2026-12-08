@@ -2379,8 +2379,10 @@ def load_iotops_help():
 
             Event Grid authorizes managed identities through Azure RBAC, so no permission
             bindings are created. Re-running enable with the options used originally
-            removes the '$all' permission bindings created by earlier versions. Other
-            permission bindings and role assignments are not removed.
+            tries to remove the '$all' permission bindings created by earlier versions.
+            Once they are removed, clients authorized only by them lose access to the
+            instance's management action topics. Other permission bindings and role
+            assignments are not removed.
 
             By default, role assignments (Event Grid TopicSpaces Publisher and Subscriber) are created
             for both the ADR namespace MI and the dataflow authentication identity (AIO extension MI
@@ -2414,7 +2416,7 @@ def load_iotops_help():
         long-summary: |
             Removes management actions resources associated with the instance including
             the dataflow graph, response dataflow, EG dataflow endpoint, EG topic space,
-            permission bindings, and the ADR namespace management endpoint entry.
+            any remaining permission bindings, and the ADR namespace management endpoint entry.
 
             Role assignments are not removed as they may be shared with other resources.
 
