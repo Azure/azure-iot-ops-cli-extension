@@ -282,6 +282,8 @@ Bundle verification recomputes the plan, staging checks original files, and pyte
 the staged `AZEXT_OPS_TEST_COMPATIBILITY` receipt instead of inferring branch skips from a
 commit ID. Product bytes are never patched. Published-release rules remain commit-specific;
 pytest additionally checks their receipt exclusions against those existing rules.
+Fairfax Integration runs (not monitors) apply the same four ADR case exclusions by test ID;
+those tests need classic ADR resource types that Fairfax does not expose.
 
 Dry run performs acquisition/build/lint/unit without Azure integration. Integration mode
 additionally gates native scenarios, sharded Trust Bundle and final evidence on the

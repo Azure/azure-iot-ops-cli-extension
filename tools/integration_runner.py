@@ -120,6 +120,28 @@ def prepare_baseline(baseline, channel, work_dir):
     return target
 
 
+def stage_test_selection(monitor, cloud, tests, target, work_dir):
+    if monitor:
+        from release_monitor import verify_bundle
+        from release_test_compatibility import stage_tests
+
+        manifest = verify_bundle(tests.parents[2])
+        if manifest["cloud"] != cloud:
+            raise ValueError("Released test compatibility targets a different cloud.")
+        stage_tests(target, manifest, work_dir / "test-compatibility.json")
+        os.environ["AZEXT_OPS_RELEASE_TEST_SOURCE"] = manifest["testSourceCommit"]
+    elif cloud == "AzureUSGovernment":
+        # Skip the reviewed tests that need ADR resource types Fairfax does not expose.
+        os.environ.update(azext_edge_cloud=cloud, AZEXT_OPS_TEST_KIND="integration")
+    else:
+        return []
+    shutil.copyfile(
+        Path(__file__).with_name("release_monitor_pytest.py"),
+        target / "azext_edge/tests/_release_monitor.py",
+    )
+    return ["-p", "azext_edge.tests._release_monitor"]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--extension-dir", required=True)
@@ -159,20 +181,7 @@ def main(argv=None):
         for name in ("owned_resources", "owned_resources_pytest"):
             shutil.copyfile(Path(__file__).with_name(name + ".py"), target / f"azext_edge/tests/_{name}.py")
         pytest_args += ["-p", "azext_edge.tests._owned_resources_pytest"]
-    if args.monitor:
-        from release_monitor import verify_bundle
-        from release_test_compatibility import stage_tests
-
-        manifest = verify_bundle(tests.parents[2])
-        if manifest["cloud"] != cloud:
-            raise ValueError("Released test compatibility targets a different cloud.")
-        stage_tests(target, manifest, work_dir / "test-compatibility.json")
-        os.environ["AZEXT_OPS_RELEASE_TEST_SOURCE"] = manifest["testSourceCommit"]
-        shutil.copyfile(
-            Path(__file__).with_name("release_monitor_pytest.py"),
-            target / "azext_edge/tests/_release_monitor.py",
-        )
-        pytest_args += ["-p", "azext_edge.tests._release_monitor"]
+    pytest_args += stage_test_selection(args.monitor, cloud, tests, target, work_dir)
     # The script path is tools/, not the checkout root; cwd and PYTHONPATH cannot
     # point at the source package when pytest imports or az subprocesses start.
     os.chdir(work_dir)
