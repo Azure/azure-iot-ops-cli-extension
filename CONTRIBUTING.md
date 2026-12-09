@@ -36,6 +36,31 @@ China endpoint coverage verifies configuration only, not live AIO service availa
 The permission-preflight helper coverage exercises the helper directly; it is not
 currently called by the deployment workflow.
 
+## OCI registry authentication
+
+Treat OCI references returned by ARM as untrusted, including connector metadata,
+configuration schemas, and registry endpoint hosts. Keep authority validation in
+`edge/util/oci_client.py` before credential acquisition or URL construction, not only
+in command argument validators. Registries must use DNS hostnames with an optional
+valid port; ACR authentication requires a hostname without a port in the active cloud.
+
+Token exchanges and manifest requests must not follow redirects. Blob downloads
+may follow validated HTTPS redirects, dropping bearer credentials when the origin
+changes, including a port change. Never restore credentials later in a redirect chain.
+ACR exchange uses `https://containerregistry.azure.net/.default`, matching Azure CLI's
+ACR audience across clouds; never fall back to an ARM-scoped token. If authentication
+requires fresh consent, sign in with
+`az login --scope https://containerregistry.azure.net/.default`.
+See [ACR authentication scopes](https://learn.microsoft.com/azure/container-registry/container-registry-disable-authentication-as-arm).
+Offline transport regressions are in
+[`test_oci_client_unit.py`](./azext_edge/tests/utility/test_oci_client_unit.py).
+Live exchange and private-artifact coverage is in
+`test_validator_int.py::TestConnectorMetadataValidatorACR`. Configure
+`azext_edge_acr_name` and `azext_edge_acr_artifact`, sign in to the target cloud,
+and run `pytest azext_edge/tests/edge/adr/test_validator_int.py::TestConnectorMetadataValidatorACR`.
+The exchange and private-fetch tests fail, rather than skip, on authentication
+errors once configured, and verify that only ACR-scoped credentials are requested.
+
 ## Instance and child-resource APIs
 
 Management-actions enablement uses `Instances.use_child_api()` before any external

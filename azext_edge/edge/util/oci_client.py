@@ -163,6 +163,7 @@ class OciRegistryClient:
         if not re.fullmatch(r"[a-zA-Z0-9.-]+(?::[0-9]+)?/[a-z0-9]+(?:[._/-][a-z0-9]+)*", repository_ref):
             raise ValidationError("Expected a registry hostname and repository path without a tag.")
         registry, repository = repository_ref.split("/", 1)
+        registry = self._validate_registry(registry)
         collection = f"https://{registry}/v2/{repository}/tags/list"
         headers = self._get_auth_headers(registry, repository, cmd)
         url = collection
@@ -227,7 +228,7 @@ class OciRegistryClient:
         headers = self._get_auth_headers(registry, repository, cmd)
 
         manifest_url = f"{base_url}/manifests/{tag}"
-        response = self.get(manifest_url, headers=headers)
+        response = self.get(manifest_url, headers=headers, permit_redirects=False)
 
         if response.status_code != 200:
             raise ValidationError(
@@ -288,7 +289,7 @@ class OciRegistryClient:
             raise ValidationError(f"Unsupported digest algorithm '{algo}' for blob {digest}")
 
         blob_url = f"{base_url}/blobs/{digest}"
-        response = self.get(blob_url, headers=headers)
+        response = self._get_blob_response(blob_url, headers)
 
         if response.status_code != 200:
             raise ValidationError(f"Failed to fetch blob {digest}: {response.status_code}")
@@ -307,6 +308,38 @@ class OciRegistryClient:
             content_type=response.headers.get("Content-Type", ""),
             digest=digest,
         )
+
+    def _get_blob_response(self, url: str, headers: Dict[str, str]) -> HttpResponse:
+        """Follow HTTPS blob redirects without forwarding credentials across origins."""
+        headers = dict(headers)
+        for _ in range(10):
+            try:
+                response = self.get(url, headers=headers, permit_redirects=False)
+            except ValueError as error:
+                raise ValidationError("Registry blob redirect contains an invalid URL.") from error
+            if response.status_code not in (301, 302, 303, 307, 308):
+                return response
+            location = response.headers.get("Location")
+            if not location:
+                raise ValidationError("Registry blob redirect is missing a Location header.")
+            if re.search(r"[\s\\]", location):
+                raise ValidationError("Registry blob redirect contains an invalid URL.")
+            next_url = urljoin(url, location)
+            try:
+                parsed, previous = urlsplit(next_url), urlsplit(url)
+                if parsed.scheme != "https" or parsed.fragment:
+                    raise ValidationError("Registry blob redirects must use HTTPS without fragments.")
+                self._validate_registry(parsed.netloc)
+                same_origin = (
+                    parsed.hostname == previous.hostname
+                    and (parsed.port or 443) == (previous.port or 443)
+                )
+            except ValueError as error:
+                raise ValidationError("Registry blob redirect contains an invalid URL.") from error
+            if not same_origin:
+                headers.pop("Authorization", None)
+            url = next_url
+        raise ValidationError("Registry blob redirect limit exceeded.")
 
     def fetch_first_layer(
         self,
@@ -354,6 +387,7 @@ class OciRegistryClient:
 
     def _get_auth_headers(self, registry: str, repository: str, cmd=None) -> Dict[str, str]:
         """Build authentication headers for OCI registry requests."""
+        registry = self._validate_registry(registry)
         headers: Dict[str, str] = {}
 
         token = None
@@ -368,6 +402,7 @@ class OciRegistryClient:
 
     def _get_anonymous_token(self, registry: str, repository: str) -> Optional[str]:
         """Get an anonymous auth token for public registries (MCR/Docker Hub)."""
+        registry = self._validate_registry(registry)
         auth_url = f"https://{registry}/v2/"
         try:
             resp = self.get(auth_url)
@@ -404,14 +439,17 @@ class OciRegistryClient:
 
     def _get_acr_access_token(self, cmd, registry: str, repository: str) -> Optional[str]:
         """Acquire an ACR access token using Azure CLI credentials."""
+        registry = self._validate_registry(registry)
+        if not self._is_acr_registry(registry, cmd=cmd):
+            raise ValidationError("ACR credentials require an ACR hostname in the active cloud.")
         if cmd is None:
             logger.warning("ACR access token requested without command context; skipping ACR auth.")
             return None
 
         try:
-            arm_token = AZURE_CLI_CREDENTIAL.get_token(CloudConfig(cmd).arm_endpoint_scope).token
+            entra_token = AZURE_CLI_CREDENTIAL.get_token(CloudConfig(cmd).acr_scope).token
         except Exception as ex:  # pragma: no cover - credential failures
-            logger.warning(f"Failed to obtain ARM token for ACR: {ex}")
+            logger.warning(f"Failed to obtain Microsoft Entra token for ACR: {ex}")
             return None
 
         # Try to get tenant_id from CLI context first, then fall back to subscription profile
@@ -432,11 +470,11 @@ class OciRegistryClient:
             "grant_type": "access_token",
             "service": registry,
             "tenant": tenant_id,
-            "access_token": arm_token,
+            "access_token": entra_token,
         }
 
         try:
-            exchange_resp = self.post(exchange_url, data=exchange_payload)
+            exchange_resp = self.post(exchange_url, data=exchange_payload, permit_redirects=False)
         except HttpResponseError as ex:  # pragma: no cover - network errors
             logger.warning(f"ACR exchange request failed: {ex}")
             return None
@@ -459,7 +497,7 @@ class OciRegistryClient:
         }
 
         try:
-            token_resp = self.post(token_url, data=token_payload)
+            token_resp = self.post(token_url, data=token_payload, permit_redirects=False)
         except HttpResponseError as ex:  # pragma: no cover - network errors
             logger.warning(f"ACR token request failed: {ex}")
             return None
@@ -473,12 +511,37 @@ class OciRegistryClient:
     @staticmethod
     def _is_acr_registry(registry: str, cmd=None) -> bool:
         """Check if the registry is an Azure Container Registry."""
-        if cmd is not None:
-            try:
-                return registry.endswith(CloudConfig(cmd).acr_suffix)
-            except AttributeError as ex:  # pragma: no cover - cloud ACR suffix not set
-                logger.debug(f"Could not resolve cloud ACR suffix; falling back to default: {ex}")
-        return registry.endswith(".azurecr.io")
+        registry = OciRegistryClient._validate_registry(registry)
+        try:
+            suffix = CloudConfig(cmd).acr_suffix if cmd is not None else ".azurecr.io"
+        except AttributeError as error:
+            raise ValidationError("The active cloud does not define an ACR hostname suffix.") from error
+        if not isinstance(suffix, str) or not suffix:
+            raise ValidationError("The active cloud does not define a valid ACR hostname suffix.")
+        suffix = OciRegistryClient._validate_registry(suffix.removeprefix("."))
+        if ":" in suffix:
+            raise ValidationError("The active cloud does not define a valid ACR hostname suffix.")
+        hostname, _, port = registry.partition(":")
+        return not port and hostname.endswith(f".{suffix}")
+
+    @staticmethod
+    def _validate_registry(registry: str) -> str:
+        """Validate a DNS registry authority before URL construction or authentication."""
+        if not isinstance(registry, str):
+            raise ValidationError("Expected a registry hostname with an optional port.")
+        hostname, separator, port = registry.partition(":")
+        if (
+            not hostname or len(hostname) > 253
+            or any(
+                not re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label)
+                for label in hostname.split(".")
+            )
+            or (separator and (
+                not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535
+            ))
+        ):
+            raise ValidationError("Expected a registry hostname with an optional valid port.")
+        return registry.lower()
 
     @staticmethod
     def _parse_oci_reference(image_ref: str) -> Tuple[str, str, str]:
@@ -493,16 +556,22 @@ class OciRegistryClient:
         Raises:
             ValidationError: If the reference format is invalid.
         """
-        if "/" not in image_ref:
+        if (
+            not isinstance(image_ref, str) or "/" not in image_ref
+            or re.search(r"[\s\\?#%]", image_ref)
+        ):
             raise ValidationError(f"Invalid OCI reference: {image_ref}")
 
         registry, remainder = image_ref.split("/", 1)
+        registry = OciRegistryClient._validate_registry(registry)
         if ":" in remainder:
             repository, tag = remainder.rsplit(":", 1)
         else:
             repository = remainder
             tag = "latest"
 
+        if not repository or not tag:
+            raise ValidationError(f"Invalid OCI reference: {image_ref}")
         return registry, repository, tag
 
 
