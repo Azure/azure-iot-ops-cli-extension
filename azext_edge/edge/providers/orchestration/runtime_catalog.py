@@ -62,7 +62,7 @@ def get_runtime_catalog(cloud_name: str = CLOUD_AZURE_PUBLIC) -> RuntimeProfileC
         channel=RuntimeChannel.STABLE,
         release=str(AIO_RELEASE),
         source_ref="releases/v1.5.x/2612",
-        source_commit="e1fad6020deeb8ff200116d7f20a71c062ed7b7c",
+        source_commit="70f0a22b5507d411147d5fa0c973b7ca376be1d2",
         instance_blueprint=TEMPLATE_BLUEPRINT_INSTANCE,
         opcua_connector_version=OPCUA_CONNECTOR_VERSION,
     )

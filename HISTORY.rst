@@ -15,9 +15,9 @@ unreleased
 * ``iot ops live-data enable``: Add ``--adr-reader-object-ids`` and ``--eg-subscriber-object-ids``
   as the preferred parameter names. Retain ``--user-object-ids`` and ``--subscriber-object-ids``
   as compatibility aliases; permissions and behavior are unchanged.
-* Prepare CLI ``2.12.0a2`` with AIO 2612 GA-channel, preview-channel, and Fairfax qualification inputs.
-  Public GA and preview retain the upstream integration train. Fairfax uses the shared 2612 instance template
-  with AIO ``1.5.77 stable`` while retaining ``1.5.46 stable`` as a supported upgrade source.
+* Prepare stable CLI ``2.12.0`` with AIO 2612 GA-channel, preview-channel, and Fairfax qualification inputs.
+  Public GA and Fairfax use AIO ``1.5.87 stable`` from the shared 2612 instance template.
+  Preview retains its upstream integration train. Fairfax retains ``1.5.46 stable`` as a supported upgrade source.
 * Preview deployments use the public connector registry and updated MCP policy actions.
   The source Edge Registry resource remains disabled by default, and the MCP Reader policy includes ``broker_metadata``.
   Both Public runtime channels support ``--sku Standard`` and ``--sku Essentials``; leaving SKU unset preserves defaults.
