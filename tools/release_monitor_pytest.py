@@ -51,6 +51,11 @@ def exclusions_for(cloud, source):
 
 
 def pytest_collection_modifyitems(items):
+    if os.environ.get("AZEXT_OPS_TEST_KIND") == "integration":
+        if os.environ.get("azext_edge_cloud") != "AzureUSGovernment":
+            raise ValueError("Integration test exclusions apply only to Fairfax.")
+        _skip(items, FAIRFAX_EXCLUSIONS)
+        return
     receipt = os.environ.get(TEST_COMPATIBILITY_ENV)
     if not receipt:
         raise ValueError("Monitor tests require their staged test-compatibility receipt.")
@@ -84,6 +89,10 @@ def pytest_collection_modifyitems(items):
             raise ValueError("Released test exclusions differ from the reviewed release.")
     else:
         raise ValueError("Monitor tests require an explicit release or branch execution kind.")
+    _skip(items, exclusions)
+
+
+def _skip(items, exclusions):
     if not exclusions:
         return
     import pytest
@@ -97,7 +106,8 @@ def pytest_collection_modifyitems(items):
 
 def pytest_configure():
     cloud = os.environ["azext_edge_cloud"]
-    if cloud == "AzureCloud":
+    # Source-branch tests already pass the cloud to the runtime catalog.
+    if cloud == "AzureCloud" or os.environ.get("AZEXT_OPS_TEST_KIND") == "integration":
         return
     if cloud != "AzureUSGovernment":
         raise ValueError("Released AIO monitoring supports only public Azure and Fairfax.")

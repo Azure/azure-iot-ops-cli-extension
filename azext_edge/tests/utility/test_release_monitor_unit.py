@@ -1347,6 +1347,27 @@ def test_only_proven_unavailable_fairfax_cases_are_explicitly_skipped(
     items[2].add_marker.assert_not_called()
 
 
+@pytest.mark.parametrize("cloud", ["AzureUSGovernment", "AzureCloud"])
+def test_fairfax_integration_skips_reviewed_cases_without_receipt(adapter, monkeypatch, cloud):
+    plugin = importlib.import_module("release_monitor_pytest")
+    monkeypatch.delenv(plugin.TEST_COMPATIBILITY_ENV, raising=False)
+    monkeypatch.setenv("AZEXT_OPS_TEST_KIND", "integration")
+    monkeypatch.setenv("azext_edge_cloud", cloud)
+    items = [
+        Mock(path=Path("/installed/azext_edge/tests") / path, originalname=name)
+        for path, name in (entry.split("::") for entry in plugin.FAIRFAX_EXCLUSIONS)
+    ]
+    unaffected = Mock(path=Path("/installed/azext_edge/tests/edge/adr/test_namespaces_int.py"),
+                      originalname="test_namespace_lifecycle")
+    if cloud != "AzureUSGovernment":
+        with pytest.raises(ValueError, match="only to Fairfax"):
+            plugin.pytest_collection_modifyitems(items)
+        return
+    plugin.pytest_collection_modifyitems([*items, unaffected])
+    assert all(item.add_marker.call_count == 1 for item in items)
+    unaffected.add_marker.assert_not_called()
+
+
 def test_monitor_pytest_requires_staged_receipt_instead_of_commit_lookup(adapter, monkeypatch):
     plugin = importlib.import_module("release_monitor_pytest")
     monkeypatch.delenv(plugin.TEST_COMPATIBILITY_ENV, raising=False)
