@@ -59,20 +59,20 @@ def test_bundled_profiles_select_management_api_without_changing_preview_bluepri
     stable = catalog.get(RuntimeChannel.STABLE)
     assert stable.iotops_api_version == "2026-10-01"
     preview = catalog.get(RuntimeChannel.PREVIEW)
-    assert preview.iotops_api_version == "2026-11-01-preview"
-    assert preview.copy_instance_blueprint().content["resources"]["aioInstance"]["apiVersion"] == "2026-11-01-preview"
+    assert preview.iotops_api_version == "2026-12-01-preview"
+    assert preview.copy_instance_blueprint().content["resources"]["aioInstance"]["apiVersion"] == "2026-12-01-preview"
 
 
 @pytest.mark.parametrize("channel,release,source_ref,source_commit,version,blueprint_commit,connector_version", [
     (
         RuntimeChannel.STABLE, "2612", "releases/v1.5.x/2612",
-        "3542da1961157e38ccac600f88cbd2ca127c4faa", "1.5.82",
-        "3542da1961157e38ccac600f88cbd2ca127c4faa", "1.5.103",
+        "e1fad6020deeb8ff200116d7f20a71c062ed7b7c", "1.5.87",
+        "d41da0d8a6a4d4ecf61e92cd6850e04a77e249a4", "1.5.104",
     ),
     (
         RuntimeChannel.PREVIEW, "prev2612", "preview/v1.6.x/2612",
-        "94ad9f812b962343275bd3610d744b494defa2ef", "1.6.0-preview.103",
-        "94ad9f812b962343275bd3610d744b494defa2ef", "1.6.1-preview.4",
+        "1613af5d390a46b921b88bda61c2cba365f722e7", "1.6.0-preview.113",
+        "6636c34a1cdde38afe38ae76c99692e5187b8dff", "1.6.1-preview.4",
     ),
 ])
 def test_bundled_release_inputs_preserve_integration_trains(

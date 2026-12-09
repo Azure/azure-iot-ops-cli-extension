@@ -6,7 +6,7 @@
 
 """Bundled Public blueprints from releases/v1.5.x/2612.
 
-Selected source: 3542da1961157e38ccac600f88cbd2ca127c4faa.
+Selected source: e1fad6020deeb8ff200116d7f20a71c062ed7b7c.
 The instance retains the upstream integration train and excludes GDS before compilation.
 """
 
@@ -55,12 +55,12 @@ class TemplateBlueprint(NamedTuple):
 
 
 TEMPLATE_BLUEPRINT_ENABLEMENT = TemplateBlueprint(
-    commit_id="20732e555262fa50ca91302e0d7a4553af4dec99",
+    commit_id="bfeb0537c6edc98912c37f7dec8d28f47f77e7f0",
     content={
         "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
         "languageVersion": "2.0",
         "contentVersion": "1.0.0.0",
-        "metadata": {"_generator": {"name": "bicep", "version": "0.49.2.45890", "templateHash": "2154240097593331841"}},
+        "metadata": {"_generator": {"name": "bicep", "version": "0.49.2.45890", "templateHash": "7807931422758929596"}},
         "definitions": {
             "_1.AdvancedConfig": {
                 "type": "object",
@@ -700,7 +700,7 @@ TEMPLATE_BLUEPRINT_ENABLEMENT = TemplateBlueprint(
             "advancedConfig": {"$ref": "#/definitions/_1.AdvancedConfig", "defaultValue": {}},
         },
         "variables": {
-            "VERSIONS": {"certManager": "1.2.3", "secretStore": "1.6.1"},
+            "VERSIONS": {"certManager": "1.3.0", "secretStore": "1.7.1"},
             "TRAINS": {"certManager": "stable", "secretStore": "stable"},
         },
         "resources": {
@@ -779,18 +779,16 @@ TEMPLATE_BLUEPRINT_ENABLEMENT = TemplateBlueprint(
     },
 )
 
-# Source releases/v1.5.x/2612 @ 561705b317b857f4bb0d491ecca8dc09b77e5718, release 2612.
-# The upstream integration train is retained for alpha qualification.
+# Source releases/v1.5.x/2612 @ e1fad6020deeb8ff200116d7f20a71c062ed7b7c, release 2612.
+# The Public and Fairfax integration trains are preserved from the source.
 # GDS Manager input and reader are excluded in exported source before compilation.
 TEMPLATE_BLUEPRINT_INSTANCE = TemplateBlueprint(
-    commit_id="3542da1961157e38ccac600f88cbd2ca127c4faa",
+    commit_id="d41da0d8a6a4d4ecf61e92cd6850e04a77e249a4",
     content={
         "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
         "languageVersion": "2.0",
         "contentVersion": "1.0.0.0",
-        "metadata": {
-            "_generator": {"name": "bicep", "version": "0.49.2.45890", "templateHash": "18286292354827482394"}
-        },
+        "metadata": {"_generator": {"name": "bicep", "version": "0.49.2.45890", "templateHash": "8505309463621504069"}},
         "definitions": {
             "_1.AdvancedConfig": {
                 "type": "object",
@@ -1495,10 +1493,10 @@ TEMPLATE_BLUEPRINT_INSTANCE = TemplateBlueprint(
             "advancedConfig": {"$ref": "#/definitions/_1.AdvancedConfig", "defaultValue": {}},
         },
         "variables": {
-            "VERSIONS": {"iotOperations": "1.5.82", "connectors": "1.5.103"},
+            "VERSIONS": {"iotOperations": "1.5.87", "connectors": "1.5.104"},
             "TRAINS": {"iotOperations": "integration"},
-            "FAIRFAX_VERSIONS": {"iotOperations": "1.5.77"},
-            "FAIRFAX_TRAINS": {"iotOperations": "stable"},
+            "FAIRFAX_VERSIONS": {"iotOperations": "1.5.87"},
+            "FAIRFAX_TRAINS": {"iotOperations": "integration"},
             "FAIRFAX_AIO_CONFIGURATION_SETTINGS": {
                 "schemaRegistry.values.armSchemaRegistry.baseUrl": "https://management.usgovcloudapi.net",
                 "schemaRegistry.values.armSchemaRegistry.audience": "https://management.core.usgovcloudapi.net/",

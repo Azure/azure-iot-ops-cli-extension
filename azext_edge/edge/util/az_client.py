@@ -223,7 +223,7 @@ def get_registry_mgmt_client(
 
 
 class IoTOpsMgmtApiVersion(Enum):
-    V20261101_preview = "2026-11-01-preview"
+    V20261201_preview = "2026-12-01-preview"
     V20261001 = "2026-10-01"
     V20260701 = "2026-07-01"
     V20260301 = "2026-03-01"
