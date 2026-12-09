@@ -779,8 +779,8 @@ TEMPLATE_BLUEPRINT_ENABLEMENT = TemplateBlueprint(
     },
 )
 
-# Source releases/v1.5.x/2612 @ e1fad6020deeb8ff200116d7f20a71c062ed7b7c, release 2612.
-# The Public and Fairfax integration trains are preserved from the source.
+# Source releases/v1.5.x/2612 @ 70f0a22b5507d411147d5fa0c973b7ca376be1d2, release 2612.
+# The Public and Fairfax AIO trains are promoted to stable in exported source before compilation.
 # GDS Manager input and reader are excluded in exported source before compilation.
 TEMPLATE_BLUEPRINT_INSTANCE = TemplateBlueprint(
     commit_id="d41da0d8a6a4d4ecf61e92cd6850e04a77e249a4",
