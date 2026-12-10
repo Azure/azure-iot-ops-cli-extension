@@ -6,7 +6,7 @@
 
 """Bundled Public blueprints from releases/v1.5.x/2612.
 
-Selected source: 70f0a22b5507d411147d5fa0c973b7ca376be1d2.
+Selected source: a86cd2d04a22489fd997a54f9eaef8d562d564f2.
 The Public and Fairfax AIO trains are promoted to stable and GDS is excluded before compilation.
 """
 
@@ -779,7 +779,7 @@ TEMPLATE_BLUEPRINT_ENABLEMENT = TemplateBlueprint(
     },
 )
 
-# Source releases/v1.5.x/2612 @ 70f0a22b5507d411147d5fa0c973b7ca376be1d2, release 2612.
+# Source releases/v1.5.x/2612 @ a86cd2d04a22489fd997a54f9eaef8d562d564f2, release 2612.
 # The Public and Fairfax AIO trains are promoted to stable in exported source before compilation.
 # GDS Manager input and reader are excluded in exported source before compilation.
 TEMPLATE_BLUEPRINT_INSTANCE = TemplateBlueprint(

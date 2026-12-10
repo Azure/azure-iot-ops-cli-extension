@@ -303,7 +303,7 @@ def test_bundled_preview_registered_without_changing_default_or_train():
     assert catalog.for_create().channel == RuntimeChannel.STABLE
     profile = catalog.for_create(use_preview=True)
     assert profile is PREVIEW_PROFILE
-    assert profile.source_commit == "7717f95338ac3a0d0a93f0476a69ca988637f99e"
+    assert profile.source_commit == "6140d69b45baeaf17dd6cd7959aae2c1b0db2a0d"
     assert profile.iotops_api_version == "2026-12-01-preview"
     assert profile.copy_instance_blueprint() == TEMPLATE_BLUEPRINT_INSTANCE_PREVIEW
     assert resolve_runtime_identity(

@@ -12,7 +12,7 @@ The upstream integration train is promoted to the final preview train before com
 MCP defaults to Preview; explicit feature modes override that generated default.
 """
 
-# selected source preview/v1.6.x/2612 @ 7717f95338ac3a0d0a93f0476a69ca988637f99e
+# selected source preview/v1.6.x/2612 @ 6140d69b45baeaf17dd6cd7959aae2c1b0db2a0d
 # source release prev2612
 # no loaded-source redactions required
 from .template import TemplateBlueprint

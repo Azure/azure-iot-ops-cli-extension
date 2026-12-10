@@ -66,12 +66,12 @@ def test_bundled_profiles_select_management_api_without_changing_preview_bluepri
 @pytest.mark.parametrize("channel,release,source_ref,source_commit,version,blueprint_commit,connector_version,train", [
     (
         RuntimeChannel.STABLE, "2612", "releases/v1.5.x/2612",
-        "70f0a22b5507d411147d5fa0c973b7ca376be1d2", "1.5.87",
+        "a86cd2d04a22489fd997a54f9eaef8d562d564f2", "1.5.87",
         "d41da0d8a6a4d4ecf61e92cd6850e04a77e249a4", "1.5.104", "stable",
     ),
     (
         RuntimeChannel.PREVIEW, "prev2612", "preview/v1.6.x/2612",
-        "7717f95338ac3a0d0a93f0476a69ca988637f99e", "1.6.0-preview.115",
+        "6140d69b45baeaf17dd6cd7959aae2c1b0db2a0d", "1.6.0-preview.115",
         "99eb74aad83e046e863521f0de747f29409b2e4c", "1.6.1-preview.4", "preview",
     ),
 ])
