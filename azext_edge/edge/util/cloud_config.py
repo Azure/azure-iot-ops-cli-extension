@@ -75,8 +75,7 @@ class CloudConfig:
     def arm_endpoint_scope(self) -> str:
         """ARM resource manager endpoint token scope (e.g. https://management.azure.com/.default).
 
-        Derived from the ARM endpoint itself. Required by flows such as ACR's oauth2/exchange that
-        expect a token for the resource manager audience (``https://management.<cloud>/``).
+        Derived from the ARM endpoint itself. Use service-specific scopes for data-plane clients.
         """
         return f"{self._cloud.endpoints.resource_manager.rstrip('/')}/.default"
 
@@ -118,6 +117,11 @@ class CloudConfig:
     def acr_suffix(self) -> str:
         """Azure Container Registry login server suffix (e.g. .azurecr.io)."""
         return self._cloud.suffixes.acr_login_server_endpoint
+
+    @property
+    def acr_scope(self) -> str:
+        """ACR audience shared across clouds, matching Azure CLI's ACR client."""
+        return "https://containerregistry.azure.net/.default"
 
     # --- Values maintained here (not provided by the framework) ---
 
