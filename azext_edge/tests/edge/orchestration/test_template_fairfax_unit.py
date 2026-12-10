@@ -57,7 +57,7 @@ def test_ff_instance_preserves_source_contract():
     assert set(content["resources"]) == set(EXPECTED_INSTANCE_RESOURCE_KEYS)
     assert "allowedValues" not in content["parameters"]["clusterLocation"]
     assert content["variables"]["FAIRFAX_VERSIONS"] == {"iotOperations": "1.5.87"}
-    assert content["variables"]["FAIRFAX_TRAINS"] == {"iotOperations": "integration"}
+    assert content["variables"]["FAIRFAX_TRAINS"] == {"iotOperations": "stable"}
     assert content["variables"]["VERSIONS"]["connectors"] == "1.5.104"
     assert FF_CONFIGURATION == content["variables"]["FAIRFAX_AIO_CONFIGURATION_SETTINGS"]
     assert content["resources"]["aioExtension"]["properties"]["autoUpgradeMinorVersion"] is False
@@ -106,7 +106,7 @@ def test_ff_artifact_mapping_does_not_enable_public_preview_or_leak_into_public_
     profile = catalog.for_create()
     assert profile.cloud_name == "AzureUSGovernment"
     assert profile.identity.channel == RuntimeChannel.STABLE
-    assert (profile.identity.version, profile.identity.train) == ("1.5.87", "integration")
+    assert (profile.identity.version, profile.identity.train) == ("1.5.87", "stable")
     assert profile.source_ref == "releases/v1.5.x/2612"
     assert profile.source_commit == "d41da0d8a6a4d4ecf61e92cd6850e04a77e249a4"
     assert profile.require_opcua_connector_version() == "1.5.104"

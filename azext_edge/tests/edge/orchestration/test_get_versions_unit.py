@@ -175,7 +175,7 @@ def test_inline_versions_select_active_government_cloud_without_network(mocker):
     assert result["extensions"] == {
         "certManager": {"version": "1.3.0", "train": "stable"},
         "secretStore": {"version": "1.7.1", "train": "stable"},
-        "iotOperations": {"version": "1.5.87", "train": "integration"},
+        "iotOperations": {"version": "1.5.87", "train": "stable"},
     }
     assert set(result["runtimeProfiles"]) == {"stable"}
     assert result["runtimeProfiles"]["stable"]["sourceRef"] == "releases/v1.5.x/2612"

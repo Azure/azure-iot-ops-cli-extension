@@ -63,31 +63,32 @@ def test_bundled_profiles_select_management_api_without_changing_preview_bluepri
     assert preview.copy_instance_blueprint().content["resources"]["aioInstance"]["apiVersion"] == "2026-12-01-preview"
 
 
-@pytest.mark.parametrize("channel,release,source_ref,source_commit,version,blueprint_commit,connector_version", [
+@pytest.mark.parametrize("channel,release,source_ref,source_commit,version,blueprint_commit,connector_version,train", [
     (
         RuntimeChannel.STABLE, "2612", "releases/v1.5.x/2612",
-        "e1fad6020deeb8ff200116d7f20a71c062ed7b7c", "1.5.87",
-        "d41da0d8a6a4d4ecf61e92cd6850e04a77e249a4", "1.5.104",
+        "a86cd2d04a22489fd997a54f9eaef8d562d564f2", "1.5.87",
+        "d41da0d8a6a4d4ecf61e92cd6850e04a77e249a4", "1.5.104", "stable",
     ),
     (
         RuntimeChannel.PREVIEW, "prev2612", "preview/v1.6.x/2612",
-        "1613af5d390a46b921b88bda61c2cba365f722e7", "1.6.0-preview.113",
-        "6636c34a1cdde38afe38ae76c99692e5187b8dff", "1.6.1-preview.4",
+        "6140d69b45baeaf17dd6cd7959aae2c1b0db2a0d", "1.6.0-preview.115",
+        "99eb74aad83e046e863521f0de747f29409b2e4c", "1.6.1-preview.4", "preview",
     ),
 ])
-def test_bundled_release_inputs_preserve_integration_trains(
-    channel, release, source_ref, source_commit, version, blueprint_commit, connector_version,
+def test_bundled_release_inputs_use_reviewed_trains(
+    channel, release, source_ref, source_commit, version, blueprint_commit, connector_version, train,
 ):
     from azext_edge.edge.providers.orchestration.runtime_catalog import get_runtime_catalog
 
     catalog = get_runtime_catalog()
     profile = catalog.get(channel)
     assert (profile.release, profile.source_ref, profile.source_commit) == (release, source_ref, source_commit)
-    assert profile.identity == RuntimeIdentity(channel, version, "integration")
+    assert profile.identity == RuntimeIdentity(channel, version, train)
     assert profile.require_opcua_connector_version() == connector_version
     assert resolve_runtime_identity(version, channel.value) == RuntimeIdentity(channel, version, channel.value)
-    assert profile.identity in catalog.qualification_identities
-    assert resolve_runtime_identity(version, "integration", catalog.qualification_identities) == profile.identity
+    assert resolve_runtime_identity(version, train, catalog.qualification_identities) == profile.identity
+    if train == "integration":
+        assert profile.identity in catalog.qualification_identities
     with pytest.raises(ValidationError, match="integration"):
         resolve_runtime_identity(version, "integration")
     blueprint = profile.copy_instance_blueprint()
@@ -96,10 +97,13 @@ def test_bundled_release_inputs_preserve_integration_trains(
     assert blueprint.content["resources"]["aioExtension"]["properties"]["autoUpgradeMinorVersion"] is False
     override = "1.5.44" if channel == RuntimeChannel.STABLE else "1.6.0-preview.59"
     assert profile.validate_overrides(version=version) == profile.identity
-    with pytest.raises(ValidationError, match="integration version override"):
-        profile.validate_overrides(version=override)
+    if train == "integration":
+        with pytest.raises(ValidationError, match="integration version override"):
+            profile.validate_overrides(version=override)
+    else:
+        assert profile.validate_overrides(version=override) == RuntimeIdentity(channel, override, train)
     with pytest.raises(ValidationError, match="deployment train"):
-        profile.validate_overrides(train=channel.value)
+        profile.validate_overrides(train=channel.value if train == "integration" else "integration")
 
 
 def test_catalog_missing_and_duplicate_profiles_fail(profiles):
