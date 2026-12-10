@@ -17,7 +17,8 @@ unreleased
   as compatibility aliases; permissions and behavior are unchanged.
 * Prepare stable CLI ``2.12.0`` with AIO 2612 GA-channel, preview-channel, and Fairfax qualification inputs.
   Public GA and Fairfax use AIO ``1.5.87 stable`` from the shared 2612 instance template.
-  Preview retains its upstream integration train. Fairfax retains ``1.5.46 stable`` as a supported upgrade source.
+  Preview uses AIO ``1.6.0-preview.115`` on the final ``preview`` train.
+  Fairfax retains ``1.5.46 stable`` as a supported upgrade source.
 * Preview deployments use the public connector registry and updated MCP policy actions.
   The source Edge Registry resource remains disabled by default, and the MCP Reader policy includes ``broker_metadata``.
   Both Public runtime channels support ``--sku Standard`` and ``--sku Essentials``; leaving SKU unset preserves defaults.

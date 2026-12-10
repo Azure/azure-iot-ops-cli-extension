@@ -71,8 +71,8 @@ def test_bundled_profiles_select_management_api_without_changing_preview_bluepri
     ),
     (
         RuntimeChannel.PREVIEW, "prev2612", "preview/v1.6.x/2612",
-        "1613af5d390a46b921b88bda61c2cba365f722e7", "1.6.0-preview.113",
-        "6636c34a1cdde38afe38ae76c99692e5187b8dff", "1.6.1-preview.4", "integration",
+        "7717f95338ac3a0d0a93f0476a69ca988637f99e", "1.6.0-preview.115",
+        "99eb74aad83e046e863521f0de747f29409b2e4c", "1.6.1-preview.4", "preview",
     ),
 ])
 def test_bundled_release_inputs_use_reviewed_trains(
@@ -103,7 +103,7 @@ def test_bundled_release_inputs_use_reviewed_trains(
     else:
         assert profile.validate_overrides(version=override) == RuntimeIdentity(channel, override, train)
     with pytest.raises(ValidationError, match="deployment train"):
-        profile.validate_overrides(train="integration" if train == "stable" else channel.value)
+        profile.validate_overrides(train=channel.value if train == "integration" else "integration")
 
 
 def test_catalog_missing_and_duplicate_profiles_fail(profiles):
