@@ -48,7 +48,9 @@ Token exchanges and manifest requests must not follow redirects. Blob downloads
 may follow validated HTTPS redirects, dropping bearer credentials when the origin
 changes, including a port change. Never restore credentials later in a redirect chain.
 ACR exchange uses `https://containerregistry.azure.net/.default`, matching Azure CLI's
-ACR audience across clouds; never fall back to an ARM-scoped token. If authentication
+ACR audience across clouds; never fall back to an ARM-scoped token. Clouds without
+an ACR suffix can still pull public artifacts anonymously, but must not receive
+Azure credentials through a fallback to the public-cloud ACR suffix. If authentication
 requires fresh consent, sign in with
 `az login --scope https://containerregistry.azure.net/.default`.
 See [ACR authentication scopes](https://learn.microsoft.com/azure/container-registry/container-registry-disable-authentication-as-arm).

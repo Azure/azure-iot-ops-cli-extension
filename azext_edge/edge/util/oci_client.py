@@ -15,6 +15,7 @@ from urllib.parse import urljoin, urlsplit
 
 from requests.utils import parse_header_links
 from azure.cli.core.azclierror import ValidationError
+from azure.cli.core.cloud import CloudSuffixNotSetException
 from azure.core.exceptions import HttpResponseError
 from azure.core.pipeline import Pipeline
 from azure.core.pipeline.policies import (
@@ -514,8 +515,9 @@ class OciRegistryClient:
         registry = OciRegistryClient._validate_registry(registry)
         try:
             suffix = CloudConfig(cmd).acr_suffix if cmd is not None else ".azurecr.io"
-        except AttributeError as error:
-            raise ValidationError("The active cloud does not define an ACR hostname suffix.") from error
+        except (CloudSuffixNotSetException, AttributeError):
+            logger.debug("The active cloud has no ACR hostname suffix; using anonymous registry access only.")
+            return False
         if not isinstance(suffix, str) or not suffix:
             raise ValidationError("The active cloud does not define a valid ACR hostname suffix.")
         suffix = OciRegistryClient._validate_registry(suffix.removeprefix("."))

@@ -11,6 +11,7 @@ from urllib.parse import parse_qs
 import pytest
 import responses
 from azure.cli.core.azclierror import ValidationError
+from azure.cli.core.cloud import CloudSuffixes
 
 from azext_edge.edge.util.oci_client import OciRegistryClient
 from azext_edge.tests.helpers import build_mock_cmd_for_cloud
@@ -136,13 +137,32 @@ def test_invalid_cloud_suffix_does_not_fall_back(mocker, acr_context, suffix):
         send.assert_not_called()
 
 
-def test_missing_cloud_suffix_does_not_fall_back(mocker, acr_context):
+@pytest.mark.parametrize("registry", ["mcr.microsoft.com", "example.azurecr.io"])
+@pytest.mark.parametrize("suffixes", [CloudSuffixes(), SimpleNamespace()])
+def test_missing_cloud_suffix_allows_anonymous_pulls(acr_context, registry, suffixes):
     cmd, credential = acr_context
-    del cmd.cli_ctx.cloud.suffixes.acr_login_server_endpoint
+    cmd.cli_ctx.cloud.suffixes = suffixes
+    with responses.RequestsMock() as transport, OciRegistryClient() as client:
+        transport.get(
+            f"https://{registry}/v2/", status=401,
+            headers={"WWW-Authenticate": f'Bearer realm="https://{registry}/token",service="{registry}"'},
+        )
+        transport.get(f"https://{registry}/token", json={"token": "public-token"})
+        transport.get(f"https://{registry}/v2/repo/manifests/latest", json=MANIFEST)
+        assert client.fetch_manifest(f"{registry}/repo", cmd=cmd) == MANIFEST
+        credential.assert_not_called()
+        assert len(transport.calls) == 3
+        assert all(call.request.method == "GET" for call in transport.calls)
+        assert transport.calls[-1].request.headers["Authorization"] == "Bearer public-token"
+
+
+def test_missing_cloud_suffix_rejects_direct_acr_exchange(mocker, acr_context):
+    cmd, credential = acr_context
+    cmd.cli_ctx.cloud.suffixes = CloudSuffixes()
     with OciRegistryClient() as client:
         send = mocker.patch.object(client, "send_request")
-        with pytest.raises(ValidationError, match="ACR hostname suffix"):
-            client.fetch_manifest(REFERENCE, cmd=cmd)
+        with pytest.raises(ValidationError, match="ACR credentials require"):
+            client._get_acr_access_token(cmd, "example.azurecr.io", "repo")
         credential.assert_not_called()
         send.assert_not_called()
 
