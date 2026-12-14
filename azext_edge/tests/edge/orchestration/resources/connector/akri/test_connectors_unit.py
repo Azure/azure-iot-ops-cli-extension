@@ -119,9 +119,9 @@ def test_anonymous_registry_token_fallback(mocker, token_response, authorized):
     oci_module = "azext_edge.edge.util.oci_client"
     cmd = SimpleNamespace(cli_ctx=SimpleNamespace(data={"tenant_id": "test-tenant"}))
     mocker.patch(f"{oci_module}.CloudConfig", return_value=SimpleNamespace(
-        acr_suffix=".azurecr.io", arm_endpoint_scope="https://management.azure.com/.default",
+        acr_suffix=".azurecr.io", acr_scope="https://containerregistry.azure.net/.default",
     ))
-    mocker.patch(f"{oci_module}.AZURE_CLI_CREDENTIAL.get_token", return_value=SimpleNamespace(token="arm-token"))
+    mocker.patch(f"{oci_module}.AZURE_CLI_CREDENTIAL.get_token", return_value=SimpleNamespace(token="entra-token"))
     logger = mocker.patch(f"{oci_module}.logger")
     registry = "https://example.azurecr.io"
     manifest = {"config": {"mediaType": "application/vnd.oci.image.config.v1+json"}, "layers": []}

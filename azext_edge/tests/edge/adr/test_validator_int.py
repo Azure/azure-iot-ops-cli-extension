@@ -17,6 +17,8 @@ import logging
 import pytest
 from unittest.mock import patch, Mock
 from azext_edge.edge.providers.adr.validator import ConnectorMetadataValidator
+from azext_edge.edge.util.az_client import AZURE_CLI_CREDENTIAL
+from azext_edge.edge.util.cloud_config import CloudConfig
 from azext_edge.edge.util.oci_client import get_oci_client
 from azure.cli.core.azclierror import ValidationError
 
@@ -488,8 +490,8 @@ class TestConnectorMetadataValidatorACR:
                 "azext_edge_acr_artifact environment variables"
             )
 
-    def _get_acr_reference(self, tag: str = "1.0.0") -> str:
-        return f"{self.acr_name}.azurecr.io/{self.acr_artifact}:{tag}"
+    def _get_acr_reference(self, cmd, tag: str = "1.0.0") -> str:
+        return f"{self.acr_name}{CloudConfig(cmd).acr_suffix}/{self.acr_artifact}:{tag}"
 
     def _create_cmd_with_cli_context(self):
         try:
@@ -506,16 +508,23 @@ class TestConnectorMetadataValidatorACR:
             cmd.cli_ctx.data["tenant_id"] = tenant_id
             return cmd
         except Exception as e:
-            pytest.skip(f"Could not initialize Azure CLI context: {e}")
+            pytest.fail(f"Could not initialize Azure CLI context: {e}", pytrace=False)
 
     def test_fetch_oci_artifact_from_private_acr(self):
         self._skip_if_no_acr_config()
 
-        acr_reference = self._get_acr_reference()
         cmd = self._create_cmd_with_cli_context()
+        acr_reference = self._get_acr_reference(cmd)
 
-        try:
-            oci_client = get_oci_client()
+        oci_client = get_oci_client()
+        with (
+            patch.object(
+                AZURE_CLI_CREDENTIAL, "get_token", wraps=AZURE_CLI_CREDENTIAL.get_token,
+            ) as get_token,
+            patch.object(
+                oci_client, "_get_anonymous_token", wraps=oci_client._get_anonymous_token,
+            ) as anonymous_token,
+        ):
             artifact_info = oci_client.fetch_first_layer(
                 acr_reference,
                 cmd=cmd,
@@ -524,12 +533,12 @@ class TestConnectorMetadataValidatorACR:
             metadata = ConnectorMetadataValidator._extract_metadata_from_blob(
                 artifact_info.content, artifact_info.content_type, acr_reference
             )
-        except ValidationError as e:
-            if "401" in str(e) or "403" in str(e) or "authentication" in str(e).lower():
-                pytest.skip(f"ACR authentication failed - ensure 'az login' has access to {self.acr_name}: {e}")
-            elif "404" in str(e) or "not found" in str(e).lower():
-                pytest.skip(f"Artifact not found at {acr_reference} - push test artifact first: {e}")
-            raise
+            get_token.assert_any_call("https://containerregistry.azure.net/.default")
+            assert all(
+                request.args == ("https://containerregistry.azure.net/.default",) and not request.kwargs
+                for request in get_token.call_args_list
+            ), "OCI fetching must not request ARM-scoped credentials"
+            anonymous_token.assert_not_called()
 
         assert metadata is not None, "Metadata should not be None"
         assert isinstance(metadata, dict), "Metadata should be a dictionary"
@@ -542,29 +551,25 @@ class TestConnectorMetadataValidatorACR:
 
         cmd = self._create_cmd_with_cli_context()
 
-        try:
-            oci_client = get_oci_client()
+        oci_client = get_oci_client()
+        with patch.object(
+            AZURE_CLI_CREDENTIAL, "get_token", wraps=AZURE_CLI_CREDENTIAL.get_token,
+        ) as get_token:
             token = oci_client._get_acr_access_token(
                 cmd=cmd,
-                registry=f"{self.acr_name}.azurecr.io",
+                registry=f"{self.acr_name}{CloudConfig(cmd).acr_suffix}",
                 repository=self.acr_artifact
             )
-        except Exception as e:
-            if "az login" in str(e).lower() or "credential" in str(e).lower():
-                pytest.skip(f"Azure CLI not logged in or no access to ACR: {e}")
-            raise
+            get_token.assert_called_once_with("https://containerregistry.azure.net/.default")
 
-        if token is None:
-            pytest.skip("Could not obtain ACR token - tenant_id not available in CLI context")
-
+        assert token, "ACR token exchange failed; verify ACR access and sign in with the ACR scope."
         assert isinstance(token, str), "Token should be a string"
-        assert len(token) > 0, "Token should not be empty"
 
     def test_fetch_artifact_nonexistent_tag(self):
         self._skip_if_no_acr_config()
 
         cmd = self._create_cmd_with_cli_context()
-        nonexistent_ref = self._get_acr_reference(tag="nonexistent-tag-99999")
+        nonexistent_ref = self._get_acr_reference(cmd, tag="nonexistent-tag-99999")
 
         oci_client = get_oci_client()
         with pytest.raises(ValidationError) as exc_info:
@@ -596,8 +601,8 @@ class TestConnectorMetadataValidatorACR:
     def test_acr_metadata_caching(self):
         self._skip_if_no_acr_config()
 
-        acr_reference = self._get_acr_reference()
         cmd = self._create_cmd_with_cli_context()
+        acr_reference = self._get_acr_reference(cmd)
 
         fetch_count = {"count": 0}
         oci_client = get_oci_client()
