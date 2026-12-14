@@ -413,5 +413,5 @@ def test_bundled_ff_inputs_share_public_release_source():
     assert TEMPLATE_BLUEPRINT_INSTANCE.commit_id == "d41da0d8a6a4d4ecf61e92cd6850e04a77e249a4"
     variables = TEMPLATE_BLUEPRINT_INSTANCE.content["variables"]
     assert variables["FAIRFAX_VERSIONS"] == {"iotOperations": "1.5.87"}
-    assert variables["FAIRFAX_TRAINS"] == {"iotOperations": "integration"}
+    assert variables["FAIRFAX_TRAINS"] == {"iotOperations": "stable"}
     assert variables["VERSIONS"]["connectors"] == "1.5.104"

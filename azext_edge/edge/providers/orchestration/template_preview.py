@@ -8,22 +8,22 @@
 """Generated preview-channel instance blueprint.
 
 The source GDS parameter and configuration reader are removed before compiling.
-The upstream integration train is preserved from the source.
+The upstream integration train is promoted to the final preview train before compiling.
 MCP defaults to Preview; explicit feature modes override that generated default.
 """
 
-# selected source preview/v1.6.x/2612 @ 1613af5d390a46b921b88bda61c2cba365f722e7
+# selected source preview/v1.6.x/2612 @ 6140d69b45baeaf17dd6cd7959aae2c1b0db2a0d
 # source release prev2612
 # no loaded-source redactions required
 from .template import TemplateBlueprint
 
 TEMPLATE_BLUEPRINT_INSTANCE_PREVIEW = TemplateBlueprint(
-    commit_id="6636c34a1cdde38afe38ae76c99692e5187b8dff",
+    commit_id="99eb74aad83e046e863521f0de747f29409b2e4c",
     content={
         "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
         "languageVersion": "2.0",
         "contentVersion": "1.0.0.0",
-        "metadata": {"_generator": {"name": "bicep", "version": "0.49.2.45890", "templateHash": "7958310236763204783"}},
+        "metadata": {"_generator": {"name": "bicep", "version": "0.49.2.45890", "templateHash": "9545748543847612015"}},
         "definitions": {
             "_1.AdvancedConfig": {
                 "type": "object",
@@ -806,8 +806,8 @@ TEMPLATE_BLUEPRINT_INSTANCE_PREVIEW = TemplateBlueprint(
             "advancedConfig": {"$ref": "#/definitions/_1.AdvancedConfig", "defaultValue": {}},
         },
         "variables": {
-            "VERSIONS": {"iotOperations": "1.6.0-preview.113", "connectors": "1.6.1-preview.4"},
-            "TRAINS": {"iotOperations": "integration"},
+            "VERSIONS": {"iotOperations": "1.6.0-preview.115", "connectors": "1.6.1-preview.4"},
+            "TRAINS": {"iotOperations": "preview"},
             "HASH": "[coalesce(tryGet(parameters('advancedConfig'), 'resourceSuffix'), take(uniqueString(resourceGroup().id, parameters('clusterName'), parameters('clusterNamespace')), 5))]",
             "AIO_EXTENSION_SUFFIX": "[take(uniqueString(resourceId('Microsoft.Kubernetes/connectedClusters', parameters('clusterName'))), 5)]",
             "CUSTOM_LOCATION_NAMESPACE": "[parameters('clusterNamespace')]",

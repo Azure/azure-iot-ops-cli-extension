@@ -6,8 +6,8 @@
 
 """Bundled Public blueprints from releases/v1.5.x/2612.
 
-Selected source: e1fad6020deeb8ff200116d7f20a71c062ed7b7c.
-The instance retains the upstream integration train and excludes GDS before compilation.
+Selected source: a86cd2d04a22489fd997a54f9eaef8d562d564f2.
+The Public and Fairfax AIO trains are promoted to stable and GDS is excluded before compilation.
 """
 
 from copy import deepcopy
@@ -779,8 +779,8 @@ TEMPLATE_BLUEPRINT_ENABLEMENT = TemplateBlueprint(
     },
 )
 
-# Source releases/v1.5.x/2612 @ e1fad6020deeb8ff200116d7f20a71c062ed7b7c, release 2612.
-# The Public and Fairfax integration trains are preserved from the source.
+# Source releases/v1.5.x/2612 @ a86cd2d04a22489fd997a54f9eaef8d562d564f2, release 2612.
+# The Public and Fairfax AIO trains are promoted to stable in exported source before compilation.
 # GDS Manager input and reader are excluded in exported source before compilation.
 TEMPLATE_BLUEPRINT_INSTANCE = TemplateBlueprint(
     commit_id="d41da0d8a6a4d4ecf61e92cd6850e04a77e249a4",
@@ -788,7 +788,9 @@ TEMPLATE_BLUEPRINT_INSTANCE = TemplateBlueprint(
         "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
         "languageVersion": "2.0",
         "contentVersion": "1.0.0.0",
-        "metadata": {"_generator": {"name": "bicep", "version": "0.49.2.45890", "templateHash": "8505309463621504069"}},
+        "metadata": {
+            "_generator": {"name": "bicep", "version": "0.49.2.45890", "templateHash": "18126283899420169271"}
+        },
         "definitions": {
             "_1.AdvancedConfig": {
                 "type": "object",
@@ -1494,9 +1496,9 @@ TEMPLATE_BLUEPRINT_INSTANCE = TemplateBlueprint(
         },
         "variables": {
             "VERSIONS": {"iotOperations": "1.5.87", "connectors": "1.5.104"},
-            "TRAINS": {"iotOperations": "integration"},
+            "TRAINS": {"iotOperations": "stable"},
             "FAIRFAX_VERSIONS": {"iotOperations": "1.5.87"},
-            "FAIRFAX_TRAINS": {"iotOperations": "integration"},
+            "FAIRFAX_TRAINS": {"iotOperations": "stable"},
             "FAIRFAX_AIO_CONFIGURATION_SETTINGS": {
                 "schemaRegistry.values.armSchemaRegistry.baseUrl": "https://management.usgovcloudapi.net",
                 "schemaRegistry.values.armSchemaRegistry.audience": "https://management.core.usgovcloudapi.net/",
