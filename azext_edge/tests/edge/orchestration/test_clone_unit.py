@@ -1320,11 +1320,13 @@ def test_clone_deploy_subjects(
 def test_clone_resolves_oidc_issuer(
     mocker,
     mocked_clone_resolve_oidc_issuer,
+    mocked_cmd,
 ):
     arm_issuer = "https://localhost/issuer/"
     resolved_issuer = arm_issuer[:-1]
     subject = "system:serviceaccount:namespace:aio-ssc-sa"
     restore = mocker.Mock()
+    restore.cmd = mocked_cmd
     restore.user_assigned_mis = [
         "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/identity"
     ]

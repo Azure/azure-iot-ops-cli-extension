@@ -39,12 +39,13 @@ class Queryable:
     def _get_client_kwargs(self, *, subscription_id: Optional[str] = None, **overrides) -> dict:
         """Build common kwargs for az_client factory functions.
 
-        Bundles subscription_id and ARM endpoint. ARM factories derive the token scope from the endpoint.
+        Bundles subscription_id, ARM endpoint, and the active cloud's identity-resource scope.
         Accepts overrides for cross-subscription or non-default api_version scenarios.
         """
         return {
             "subscription_id": subscription_id or self.default_subscription_id,
             "endpoint": self._arm_endpoint,
+            "credential_scopes": [CloudConfig(self.cmd).arm_endpoint_scope],
             **overrides,
         }
 

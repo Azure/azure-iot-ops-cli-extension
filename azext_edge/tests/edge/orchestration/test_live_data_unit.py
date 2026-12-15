@@ -761,6 +761,9 @@ class TestSetupSubscriberRoleAssignments:
             endpoint = "https://management.usgovcloudapi.net"
             mocked_cmd.cli_ctx.cloud.name = "AzureUSGovernment"
             mocked_cmd.cli_ctx.cloud.endpoints.resource_manager = endpoint + "/"
+            mocked_cmd.cli_ctx.cloud.endpoints.active_directory_resource_id = (
+                "https://management.core.usgovcloudapi.net/"
+            )
         token = mocker.patch("azext_edge.edge.util.az_client.AZURE_CLI_CREDENTIAL.get_token")
         token.return_value.token = "test-token"
         token.return_value.expires_on = 9999999999
@@ -819,7 +822,9 @@ class TestSetupSubscriberRoleAssignments:
         assert set(assignments) == {self.PRINCIPAL_1, self.PRINCIPAL_2}
         assert [call.request.method for call in mocked_responses.calls] == ["GET", "PUT", "GET", "GET", "PUT", "GET"]
         assert all(call.request.url.startswith(endpoint + scope) for call in mocked_responses.calls)
-        assert token.call_args.args == (endpoint + "/.default",)
+        assert token.call_args.args == (
+            mocked_cmd.cli_ctx.cloud.endpoints.active_directory_resource_id + "/.default",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1827,6 +1832,9 @@ class TestShow:
         if government:
             mocked_cmd.cli_ctx.cloud.name = "AzureUSGovernment"
             mocked_cmd.cli_ctx.cloud.endpoints.resource_manager = endpoint + "/"
+            mocked_cmd.cli_ctx.cloud.endpoints.active_directory_resource_id = (
+                "https://management.core.usgovcloudapi.net/"
+            )
         token = mocker.patch("azext_edge.edge.util.az_client.AZURE_CLI_CREDENTIAL.get_token")
         token.return_value.token = "test-token"
         token.return_value.expires_on = 9999999999
@@ -1912,7 +1920,9 @@ class TestShow:
         assert len(role_requests) == 5
         assert all(request.url.startswith(endpoint) for request in role_requests)
         assert sum(f"/subscriptions/{subscription}/" in request.url for request in role_requests) == 4
-        assert token.call_args.args == (endpoint + "/.default",)
+        assert token.call_args.args == (
+            mocked_cmd.cli_ctx.cloud.endpoints.active_directory_resource_id + "/.default",
+        )
         assert all(call.request.method == "GET" for call in mocked_responses.calls)
 
     @pytest.mark.parametrize("status", [403, 404, 500])
@@ -2593,6 +2603,9 @@ def test_enable_repairs_all_endpoint_drift(mocked_cmd, mocked_responses, field, 
     if government:
         mocked_cmd.cli_ctx.cloud.name = "AzureUSGovernment"
         mocked_cmd.cli_ctx.cloud.endpoints.resource_manager = arm_endpoint + "/"
+        mocked_cmd.cli_ctx.cloud.endpoints.active_directory_resource_id = (
+            "https://management.core.usgovcloudapi.net/"
+        )
     provider = LiveData(mocked_cmd)
     eg_ctx = _make_eg_ctx(
         "eg", "rg", mqtt_hostname="eg.usgovvirginia-1.ts.eventgrid.azure.us" if government else None,
@@ -2817,6 +2830,9 @@ def test_user_reader_assignments_filter_and_pagination(mocked_cmd, mocked_respon
     if government:
         mocked_cmd.cli_ctx.cloud.name = "AzureUSGovernment"
         mocked_cmd.cli_ctx.cloud.endpoints.resource_manager = endpoint + "/"
+        mocked_cmd.cli_ctx.cloud.endpoints.active_directory_resource_id = (
+            "https://management.core.usgovcloudapi.net/"
+        )
     token = mocker.patch("azext_edge.edge.util.az_client.AZURE_CLI_CREDENTIAL.get_token")
     token.return_value.token = "test-token"
     token.return_value.expires_on = 9999999999
@@ -2863,7 +2879,9 @@ def test_user_reader_assignments_filter_and_pagination(mocked_cmd, mocked_respon
     ]
     assert len(mocked_responses.calls) == 2
     assert all(call.request.url.startswith(endpoint + namespace_id) for call in mocked_responses.calls)
-    assert token.call_args.args == (endpoint + "/.default",)
+    assert token.call_args.args == (
+        mocked_cmd.cli_ctx.cloud.endpoints.active_directory_resource_id + "/.default",
+    )
 
 
 def test_adr_lifecycle_uses_referenced_subscription(mocked_cmd, mocked_responses):
@@ -2929,6 +2947,9 @@ def test_government_live_data_role_requests_use_active_cloud(mocked_cmd, mocked_
     endpoint = "https://management.usgovcloudapi.net"
     mocked_cmd.cli_ctx.cloud.name = "AzureUSGovernment"
     mocked_cmd.cli_ctx.cloud.endpoints.resource_manager = endpoint + "/"
+    mocked_cmd.cli_ctx.cloud.endpoints.active_directory_resource_id = (
+        "https://management.core.usgovcloudapi.net/"
+    )
     token = mocker.patch("azext_edge.edge.util.az_client.AZURE_CLI_CREDENTIAL.get_token")
     token.return_value.token = "test-token"
     token.return_value.expires_on = 9999999999
@@ -2959,7 +2980,7 @@ def test_government_live_data_role_requests_use_active_cloud(mocked_cmd, mocked_
     provider._setup_user_role_assignments(namespace_id, ["11111111-1111-1111-1111-111111111111"])
     assert len(mocked_responses.calls) == 6
     assert all(call.request.url.startswith(endpoint) for call in mocked_responses.calls)
-    assert token.call_args.args == (endpoint + "/.default",)
+    assert token.call_args.args == ("https://management.core.usgovcloudapi.net//.default",)
     assert isinstance(provider.permission_manager, PermissionManager)
 
 
