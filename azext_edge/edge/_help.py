@@ -2378,8 +2378,14 @@ def load_iotops_help():
             - Device Registry Namespace: managed identity enablement and management endpoint config.
             - IoT Operations Instance: EG dataflow endpoint, dataflow graph, and response dataflow.
 
+            New request graphs strip the cloud topic prefix, then filter out local topics
+            starting with '$' and the roots or subtrees statestore, clients/statestore,
+            adr, akri, and aio/registry. Client service topics remain allowed.
+
             The command is idempotent. Existing dataflows are skipped. On partial failure,
-            re-run the command to reach the desired state.
+            re-run the command to reach the desired state. Existing request graphs are not
+            upgraded with the filter. To add it, disable management actions, then enable
+            them again with the original options. This interrupts management actions.
 
             Event Grid authorizes managed identities through Azure RBAC, so no permission
             bindings are created. Re-running enable with the options used originally

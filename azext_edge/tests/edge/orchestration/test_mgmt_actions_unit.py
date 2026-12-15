@@ -23,6 +23,7 @@ from azext_edge.edge.providers.orchestration.common import (
     MGMT_ACTIONS_DEFAULT_DATAFLOW_PROFILE,
     MGMT_ACTIONS_DEFAULT_MQTT_ENDPOINT,
     MGMT_ACTIONS_DEFAULT_REGISTRY_ENDPOINT,
+    MGMT_ACTIONS_FILTER_GRAPH_ARTIFACT,
     MGMT_ACTIONS_GRAPH_ARTIFACT,
     MGMT_ACTIONS_GRAPH_RULES_VERSION,
     MGMT_ACTIONS_REQUEST_TOPIC_TEMPLATE,
@@ -1908,9 +1909,9 @@ class TestSetupDataflowGraph:
         props = put_body["properties"]
         assert props["mode"] == "Enabled"
 
-        # Verify 3 nodes
+        # Verify the filter sees the mapped local topic before it reaches MQTT.
         nodes = props["nodes"]
-        assert len(nodes) == 3
+        assert len(nodes) == 4
 
         source_node = nodes[0]
         assert source_node["name"] == "source"
@@ -1934,19 +1935,39 @@ class TestSetupDataflowGraph:
         assert len(rules_value["map"]) == 2
         assert f"^actions/requests/{instance_name}/" in rules_value["map"][0]["expression"]
 
-        dest_node = nodes[2]
+        filter_node = nodes[2]
+        assert filter_node["name"] == "block-internal-topics"
+        assert filter_node["nodeType"] == "Graph"
+        filter_settings = filter_node["graphSettings"]
+        assert filter_settings["registryEndpointRef"] == MGMT_ACTIONS_DEFAULT_REGISTRY_ENDPOINT
+        assert filter_settings["artifact"] == MGMT_ACTIONS_FILTER_GRAPH_ARTIFACT
+        filter_config = filter_settings["configuration"]
+        assert len(filter_config) == 1
+        assert filter_config[0]["key"] == "rules"
+        assert json.loads(filter_config[0]["value"]) == {
+            "filter": [
+                {
+                    "description": "Drop reserved internal destinations after removing the cloud prefix",
+                    "inputs": ["$metadata.topic"],
+                    "expression": (
+                        'str::regex_matches($1, "^([$]|(statestore|clients/statestore|adr|akri|aio/registry)(/|$))")'
+                    ),
+                },
+            ],
+        }
+
+        dest_node = nodes[3]
         assert dest_node["name"] == "destination"
         assert dest_node["nodeType"] == "Destination"
         assert dest_node["destinationSettings"]["endpointRef"] == MGMT_ACTIONS_DEFAULT_MQTT_ENDPOINT
         assert dest_node["destinationSettings"]["dataDestination"] == "${outputTopic}"
 
-        # Verify 2 connections
         conns = props["nodeConnections"]
-        assert len(conns) == 2
-        assert conns[0]["from"]["name"] == "source"
-        assert conns[0]["to"]["name"] == "graph"
-        assert conns[1]["from"]["name"] == "graph"
-        assert conns[1]["to"]["name"] == "destination"
+        assert conns == [
+            {"from": {"name": "source"}, "to": {"name": "graph"}},
+            {"from": {"name": "graph"}, "to": {"name": "block-internal-topics"}},
+            {"from": {"name": "block-internal-topics"}, "to": {"name": "destination"}},
+        ]
 
     def test_already_exists(self, mocked_cmd, mocked_responses: responses):
         """When graph already exists, returns 'Exists' without PUT."""
@@ -2082,10 +2103,11 @@ class TestSetupDataflowGraph:
         assert result["name"] == graph_name
         assert len(mocked_responses.calls) == 2
 
-        # Verify the graph node uses the custom registry endpoint
         put_body = json.loads(mocked_responses.calls[1].request.body)
-        graph_node = put_body["properties"]["nodes"][1]
-        assert graph_node["graphSettings"]["registryEndpointRef"] == custom_registry_ep
+        graph_nodes = [node for node in put_body["properties"]["nodes"] if node["nodeType"] == "Graph"]
+        assert len(graph_nodes) == 2
+        for node in graph_nodes:
+            assert node["graphSettings"]["registryEndpointRef"] == custom_registry_ep
 
 
 # ---------------------------------------------------------------------------

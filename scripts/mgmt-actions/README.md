@@ -89,6 +89,14 @@ az iot ops mgmt-actions disable ...   # Teardown
 
 The script is idempotent — re-running it produces the same result.
 
+### Request topic filter
+
+New request graphs follow one path: Event Grid source -> prefix map -> internal-topic filter -> local MQTT destination. The filter checks the local topic after the map removes `actions/requests/<instance>/`. It drops topics starting with `$` and the roots and subtrees `statestore`, `clients/statestore`, `adr`, `akri`, and `aio/registry`. Client service topics, near matches such as `adr-device`, and nested customer topics such as `customer/adr` remain allowed. The response dataflow is unchanged.
+
+The configured registry endpoint must contain `azureiotoperations/graph-dataflow-filter:1.1.0` and its referenced modules, in addition to the existing map graph. This filter is not per-device authorization or a complete list of internal service topics.
+
+Re-running `enable` leaves existing request graphs unchanged. To add the filter to an existing installation, run `mgmt-actions disable`, then `mgmt-actions enable` with the original options, including the Event Grid namespace, managed identity, dataflow profile, registry endpoint, and role options. This interrupts management actions until the resources are recreated and ready. `mgmt-actions show` reports resource presence, not whether an existing graph has the filter.
+
 ### Event Grid access and existing installations
 
 ADR and Dataflows use managed identities, which Event Grid authorizes through Azure RBAC, so `enable` creates no permission bindings. `--eg-client-group` is deprecated and ignored.

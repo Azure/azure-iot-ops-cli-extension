@@ -463,6 +463,7 @@ MGMT_ACTIONS_RESPONSE_TOPIC_TEMPLATE = "actions/responses/{scope_id}/#"
 MGMT_ACTIONS_DEFAULT_REGISTRY_ENDPOINT = "default"
 MGMT_ACTIONS_ADR_ENDPOINT_TYPE = "Microsoft.EventGrid/Namespaces"
 MGMT_ACTIONS_GRAPH_ARTIFACT = "azureiotoperations/graph-dataflow-map:1.0.0"
+MGMT_ACTIONS_FILTER_GRAPH_ARTIFACT = "azureiotoperations/graph-dataflow-filter:1.1.0"
 MGMT_ACTIONS_GRAPH_RULES_VERSION = "1.0.0"
 MIN_EG_CLIENT_SESSIONS_PER_AUTH_NAME = 4
 

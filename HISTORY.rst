@@ -7,6 +7,10 @@ Release History
 unreleased
 ==========
 
+* ``iot ops mgmt-actions enable``: Add an internal-topic filter to new request graphs after removing
+  the cloud topic prefix. Drop ``$``-prefixed topics and the roots and subtrees ``statestore``,
+  ``clients/statestore``, ``adr``, ``akri``, and ``aio/registry``. Client service topics remain allowed.
+  Existing graphs are unchanged; disable and re-enable with the original options to add the filter.
 * ``iot ops identity assign --usage schema``: Federate the ``aio-edge-registry`` service account on AIO 1.6 and later,
   including previews. AIO 1.5 and earlier still use ``adr-schema-registry``. Users who already ran the command
   on AIO 1.6 should run it again; the old ``adr-schema-registry`` credential is left in place, and the command

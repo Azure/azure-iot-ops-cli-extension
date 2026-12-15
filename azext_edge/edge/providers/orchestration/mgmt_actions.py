@@ -32,6 +32,7 @@ from .common import (
     MGMT_ACTIONS_DEFAULT_DATAFLOW_PROFILE,
     MGMT_ACTIONS_DEFAULT_MQTT_ENDPOINT,
     MGMT_ACTIONS_DEFAULT_REGISTRY_ENDPOINT,
+    MGMT_ACTIONS_FILTER_GRAPH_ARTIFACT,
     MGMT_ACTIONS_GRAPH_ARTIFACT,
     MGMT_ACTIONS_GRAPH_RULES_VERSION,
     MGMT_ACTIONS_REQUEST_TOPIC_TEMPLATE,
@@ -1698,9 +1699,9 @@ class MgmtActions(EventGridProviderBase):
     ) -> Dict:
         """Create or confirm the management actions dataflow graph on the AIO instance.
 
-        The graph wires MQTT request messages through a graph-dataflow-map rules engine
-        and back to a local MQTT destination. Three nodes (Source → Graph → Destination)
-        with two connections form the pipeline.
+        The graph strips the cloud topic prefix, then drops reserved internal topics
+        before publishing to local MQTT. The filter must follow the map so it checks
+        the local destination topic, not the cloud request topic.
         """
         graph_name = get_mgmt_actions_resource_name("req", instance_resource_id)
 
@@ -1749,6 +1750,34 @@ class MgmtActions(EventGridProviderBase):
                         },
                     },
                     {
+                        "name": "block-internal-topics",
+                        "nodeType": "Graph",
+                        "graphSettings": {
+                            "registryEndpointRef": registry_endpoint_name,
+                            "artifact": MGMT_ACTIONS_FILTER_GRAPH_ARTIFACT,
+                            "configuration": [
+                                {
+                                    "key": "rules",
+                                    "value": json.dumps({
+                                        "filter": [
+                                            {
+                                                "description": (
+                                                    "Drop reserved internal destinations "
+                                                    "after removing the cloud prefix"
+                                                ),
+                                                "inputs": ["$metadata.topic"],
+                                                "expression": (
+                                                    'str::regex_matches($1, "^([$]|'
+                                                    '(statestore|clients/statestore|adr|akri|aio/registry)(/|$))")'
+                                                ),
+                                            },
+                                        ],
+                                    }),
+                                },
+                            ],
+                        },
+                    },
+                    {
                         "name": "destination",
                         "nodeType": "Destination",
                         "destinationSettings": {
@@ -1764,6 +1793,10 @@ class MgmtActions(EventGridProviderBase):
                     },
                     {
                         "from": {"name": "graph"},
+                        "to": {"name": "block-internal-topics"},
+                    },
+                    {
+                        "from": {"name": "block-internal-topics"},
                         "to": {"name": "destination"},
                     },
                 ],
