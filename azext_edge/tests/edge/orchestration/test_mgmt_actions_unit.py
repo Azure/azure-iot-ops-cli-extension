@@ -5,6 +5,7 @@
 # ----------------------------------------------------------------------------------------------
 
 import json
+from copy import deepcopy
 from typing import List, Optional, Tuple
 
 import pytest
@@ -1852,6 +1853,46 @@ class TestSetupAdrManagementEndpoint:
 # ---------------------------------------------------------------------------
 
 
+def _build_legacy_request_graph(instance_name: str, endpoint_name: str, registry: str = "private-registry") -> dict:
+    return {
+        "extendedLocation": MOCK_EXTENDED_LOCATION,
+        "properties": {
+            "mode": "Enabled",
+            "nodes": [
+                {
+                    "name": "source",
+                    "nodeType": "Source",
+                    "sourceSettings": {
+                        "endpointRef": endpoint_name,
+                        "dataSources": [f"actions/requests/{instance_name}/#"],
+                    },
+                },
+                {
+                    "name": "graph",
+                    "nodeType": "Graph",
+                    "graphSettings": {
+                        "registryEndpointRef": registry,
+                        "artifact": MGMT_ACTIONS_GRAPH_ARTIFACT,
+                        "configuration": _build_graph_rules_config(f"^actions/requests/{instance_name}/"),
+                    },
+                },
+                {
+                    "name": "destination",
+                    "nodeType": "Destination",
+                    "destinationSettings": {
+                        "endpointRef": MGMT_ACTIONS_DEFAULT_MQTT_ENDPOINT,
+                        "dataDestination": "${outputTopic}",
+                    },
+                },
+            ],
+            "nodeConnections": [
+                {"from": {"name": "source"}, "to": {"name": "graph"}},
+                {"from": {"name": "graph"}, "to": {"name": "destination"}},
+            ],
+        },
+    }
+
+
 class TestSetupDataflowGraph:
     """Tests for MgmtActions._setup_dataflow_graph()."""
 
@@ -1896,7 +1937,6 @@ class TestSetupDataflowGraph:
             extended_location=extended_location,
             eg_dataflow_endpoint_name=eg_ep_name,
             dataflow_profile_name=profile_name,
-            registry_endpoint_name=MGMT_ACTIONS_DEFAULT_REGISTRY_ENDPOINT,
             wait_sec=0,
         )
 
@@ -2005,6 +2045,118 @@ class TestSetupDataflowGraph:
 
         assert result["name"] == graph_name
         assert len(mocked_responses.calls) == 1
+
+    @pytest.mark.parametrize("registry_override", [None, "replacement-registry", "default"])
+    def test_upgrades_legacy_graph_in_place(self, mocked_cmd, mocked_responses: responses, registry_override):
+        rg, instance_name = generate_random_string(), generate_random_string()
+        instance_rid = _build_eg_resource_id(instance_name, rg)
+        graph_name = get_mgmt_actions_resource_name("req", instance_rid)
+        graph_url = _build_iotops_endpoint(
+            instance_name, rg, sub_resource=f"/dataflowProfiles/default/dataflowGraphs/{graph_name}",
+        )
+        legacy = _build_legacy_request_graph(instance_name, "cloud-endpoint")
+        legacy["properties"].update({
+            "mode": "Disabled",
+            "requestDiskPersistence": "Enabled",
+            "provisioningState": "Succeeded",
+            "healthState": "Ok",
+            "status": {"healthState": {"status": "Ok"}},
+        })
+        map_config = legacy["properties"]["nodes"][1]["graphSettings"]["configuration"][0]
+        map_config["value"] = json.dumps(json.loads(map_config["value"]), indent=2)
+        legacy["properties"]["nodes"].reverse()
+        legacy["properties"]["nodeConnections"].reverse()
+        original = deepcopy(legacy)
+        mocked_responses.add(responses.GET, graph_url, json=legacy)
+        mocked_responses.add(responses.PUT, graph_url, json={"name": graph_name})
+        provider = MgmtActions(cmd=mocked_cmd)
+        arguments = {
+            "instance_name": instance_name,
+            "instance_resource_id": instance_rid,
+            "resource_group_name": rg,
+            "extended_location": {"name": "/different/location", "type": "CustomLocation"},
+            "eg_dataflow_endpoint_name": "cloud-endpoint",
+            "dataflow_profile_name": "default",
+            "registry_endpoint_name": registry_override,
+            "wait_sec": 0,
+        }
+
+        assert provider._setup_dataflow_graph(**arguments) == {
+            "name": graph_name, "exists": True, "updated": True,
+        }
+        assert [call.request.method for call in mocked_responses.calls] == ["GET", "PUT"]
+        updated = json.loads(mocked_responses.calls[1].request.body)
+        assert updated["extendedLocation"] == original["extendedLocation"]
+        properties = updated["properties"]
+        assert properties["mode"] == "Disabled"
+        assert properties["requestDiskPersistence"] == "Enabled"
+        assert set(properties) == {"mode", "requestDiskPersistence", "nodes", "nodeConnections"}
+        graph_nodes = [node for node in properties["nodes"] if node["nodeType"] == "Graph"]
+        assert len(graph_nodes) == 2
+        assert {node["graphSettings"]["registryEndpointRef"] for node in graph_nodes} == {
+            registry_override or "private-registry",
+        }
+        assert graph_nodes[1]["graphSettings"]["artifact"] == MGMT_ACTIONS_FILTER_GRAPH_ARTIFACT
+        assert properties["nodeConnections"] == [
+            {"from": {"name": "source"}, "to": {"name": "graph"}},
+            {"from": {"name": "graph"}, "to": {"name": "block-internal-topics"}},
+            {"from": {"name": "block-internal-topics"}, "to": {"name": "destination"}},
+        ]
+
+        mocked_responses.replace(responses.GET, graph_url, json=updated)
+        assert provider._setup_dataflow_graph(**arguments) == {"name": graph_name, "exists": True}
+        assert [call.request.method for call in mocked_responses.calls] == ["GET", "PUT", "GET"]
+
+    @pytest.mark.parametrize(
+        "customization", ["source", "map", "destination", "artifact", "connections", "extra-node", "invalid-rules"],
+    )
+    def test_leaves_customized_graph_unchanged(self, mocked_cmd, mocked_responses: responses, caplog, customization):
+        rg, instance_name = generate_random_string(), generate_random_string()
+        instance_rid = _build_eg_resource_id(instance_name, rg)
+        graph_name = get_mgmt_actions_resource_name("req", instance_rid)
+        graph = _build_legacy_request_graph(instance_name, "cloud-endpoint")
+        nodes = graph["properties"]["nodes"]
+        if customization == "source":
+            nodes[0]["sourceSettings"]["dataSources"] = ["customer/#"]
+        elif customization == "map":
+            config = nodes[1]["graphSettings"]["configuration"][0]
+            rules = json.loads(config["value"])
+            rules["map"][0]["expression"] = 'str::regex_replace($1, "^customer/", "")'
+            config["value"] = json.dumps(rules)
+        elif customization == "destination":
+            nodes[2]["destinationSettings"]["dataDestination"] = "customer/topic"
+        elif customization == "artifact":
+            nodes[1]["graphSettings"]["artifact"] = "customer/map:1.0.0"
+        elif customization == "connections":
+            graph["properties"]["nodeConnections"] = [
+                {"from": {"name": "source"}, "to": {"name": "destination"}},
+            ]
+        elif customization == "extra-node":
+            nodes.append({"name": "customer", "nodeType": "Graph", "graphSettings": {}})
+        else:
+            nodes[1]["graphSettings"]["configuration"][0]["value"] = "not-json"
+        mocked_responses.add(
+            responses.GET,
+            _build_iotops_endpoint(
+                instance_name, rg, sub_resource=f"/dataflowProfiles/default/dataflowGraphs/{graph_name}",
+            ),
+            json=graph,
+        )
+
+        result = MgmtActions(cmd=mocked_cmd)._setup_dataflow_graph(
+            instance_name=instance_name,
+            instance_resource_id=instance_rid,
+            resource_group_name=rg,
+            extended_location=MOCK_EXTENDED_LOCATION,
+            eg_dataflow_endpoint_name="cloud-endpoint",
+            dataflow_profile_name="default",
+            registry_endpoint_name="do-not-apply",
+            wait_sec=0,
+        )
+
+        assert result == {"name": graph_name, "exists": True}
+        assert [call.request.method for call in mocked_responses.calls] == ["GET"]
+        assert "does not match a CLI-managed request graph and was left unchanged" in caplog.text
 
     def test_custom_dataflow_profile(self, mocked_cmd, mocked_responses: responses):
         """Graph is created under the specified dataflow profile, not just 'default'."""
@@ -2697,6 +2849,7 @@ class TestEnable:
         *,
         mi_response: Optional[dict] = None,
         binding_groups: Tuple[Optional[str], Optional[str]] = (None, None),
+        existing_graph: Optional[dict] = None,
     ) -> None:
         """Register HTTP mocks for an enable() call.
 
@@ -2808,8 +2961,8 @@ class TestEnable:
                 instance_name, rg,
                 sub_resource=f"/dataflowProfiles/{dataflow_profile}/dataflowGraphs/{graph_name}",
             ),
-            json={"error": {"code": "ResourceNotFound"}},
-            status=404,
+            json=existing_graph if existing_graph is not None else {"error": {"code": "ResourceNotFound"}},
+            status=200 if existing_graph is not None else 404,
         )
         mocked_responses.add(
             method=responses.PUT,
@@ -2839,6 +2992,39 @@ class TestEnable:
             json={"id": f"/fake/path/dataflows/{resp_name}", "name": resp_name},
             status=200,
         )
+
+    def test_graph_upgrade_reports_updated(
+        self, mocked_cmd, mocked_responses: responses, mocker, real_workflow_displays,
+    ):
+        f = self._make_enable_fixtures()
+        legacy = _build_legacy_request_graph(f["instance_name"], f["ep_name"])
+        self._register_enable_mocks(
+            mocked_responses, f, existing_graph=legacy,
+            binding_groups=(MQTT_CLIENT_GROUP, MQTT_CLIENT_GROUP),
+        )
+        result = MgmtActions(cmd=mocked_cmd).enable(
+            name=f["instance_name"], resource_group_name=f["rg"], eg_resource_id=f["eg_rid"],
+            skip_role_assignments=True, wait_sec=0,
+        )
+
+        instance_steps = next(
+            steps for display in real_workflow_displays for category, steps in display._steps.items()
+            if category.startswith("IoT Operations Instance")
+        )
+        assert instance_steps["Dataflow graph"] == [StepState.COMPLETE, "updated"]
+        assert result["instance"]["requestDataflowGraph"] == {"name": f["graph_name"]}
+        assert all(call.request.method != "DELETE" for call in mocked_responses.calls)
+        bindings = result["eventGrid"]["permissionBindings"]
+        assert bindings["publisher"]["clientGroup"] == MQTT_CLIENT_GROUP
+        assert bindings["subscriber"]["clientGroup"] == MQTT_CLIENT_GROUP
+        graph_put = next(
+            call for call in mocked_responses.calls
+            if call.request.method == "PUT" and "/dataflowGraphs/" in call.request.url
+        )
+        graph_nodes = [
+            node for node in json.loads(graph_put.request.body)["properties"]["nodes"] if node["nodeType"] == "Graph"
+        ]
+        assert {node["graphSettings"]["registryEndpointRef"] for node in graph_nodes} == {"private-registry"}
 
     def test_happy_path_return_structure(self, mocked_cmd, mocked_responses: responses, mocker):
         """All resources created fresh — validates return object shape and key data flow."""

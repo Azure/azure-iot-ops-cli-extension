@@ -28,6 +28,8 @@ from .providers.orchestration.common import (
     EXTENSION_MONIKER_ACS,
     EXTENSION_MONIKER_PLATFORM,
     EXTENSION_MONIKER_TO_ALIAS_MAP,
+    MGMT_ACTIONS_FILTER_GRAPH_ARTIFACT,
+    MGMT_ACTIONS_GRAPH_ARTIFACT,
     TRUST_SETTING_KEYS,
     X509_ISSUER_REF_KEYS,
     AuthenticationSaslType,
@@ -1714,7 +1716,10 @@ def load_iotops_arguments(self, _):
         context.argument(
             "registry_endpoint",
             options_list=["--registry-endpoint"],
-            help="Registry endpoint name for the dataflow graph. Default: 'default'.",
+            help="Registry endpoint name for the dataflow graph. The registry must provide "
+            f"{MGMT_ACTIONS_GRAPH_ARTIFACT}, {MGMT_ACTIONS_FILTER_GRAPH_ARTIFACT}, "
+            "and the modules they reference. Defaults to the existing registry for recognized request graphs, "
+            "or 'default' for new graphs. Customized graphs are left unchanged.",
         )
 
     with self.argument_context("iot ops mgmt-actions execute") as context:

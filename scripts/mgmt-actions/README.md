@@ -91,11 +91,13 @@ The script is idempotent — re-running it produces the same result.
 
 ### Request topic filter
 
-New request graphs follow one path: Event Grid source -> prefix map -> internal-topic filter -> local MQTT destination. The filter checks the local topic after the map removes `actions/requests/<instance>/`. It drops topics starting with `$` and the roots and subtrees `statestore`, `clients/statestore`, `adr`, `akri`, and `aio/registry`. Client service topics, near matches such as `adr-device`, and nested customer topics such as `customer/adr` remain allowed. The response dataflow is unchanged.
+Request graphs follow one path: Event Grid source -> prefix map -> internal-topic filter -> local MQTT destination. The filter checks the local topic after the map removes `actions/requests/<instance>/`. It drops topics starting with `$` and the roots and subtrees `statestore`, `clients/statestore`, `adr`, `akri`, and `aio/registry`. Client service topics, near matches such as `adr-device`, and nested customer topics such as `customer/adr` remain allowed. The response dataflow is unchanged.
 
-The configured registry endpoint must contain `azureiotoperations/graph-dataflow-filter:1.1.0` and its referenced modules, in addition to the existing map graph. This filter is not per-device authorization or a complete list of internal service topics.
+The configured registry endpoint must contain `azureiotoperations/graph-dataflow-map:1.0.0`, `azureiotoperations/graph-dataflow-filter:1.1.0`, and their referenced modules. This filter is not per-device authorization or a complete list of internal service topics.
 
-Re-running `enable` leaves existing request graphs unchanged. To add the filter to an existing installation, run `mgmt-actions disable`, then `mgmt-actions enable` with the original options, including the Event Grid namespace, managed identity, dataflow profile, registry endpoint, and role options. This interrupts management actions until the resources are recreated and ready. `mgmt-actions show` reports resource presence, not whether an existing graph has the filter.
+To add the filter to an existing installation, re-run `mgmt-actions enable` with the original Event Grid namespace, managed identity, dataflow profile, and role options. Graphs matching the CLI's earlier three-node configuration are updated in place without tearing down the other management-action resources. The graph keeps its registry endpoint unless `--registry-endpoint` is passed, and retains its mode and other settings. A graph with the filter is skipped unless its registry is explicitly changed. The graph may need time to reconcile after an update.
+
+Customized graphs are left unchanged with a warning, even if `--registry-endpoint` is passed. Verify their internal-topic filter manually. `mgmt-actions show` reports resource presence, not whether an existing graph has the filter.
 
 ### Event Grid access and existing installations
 

@@ -6,6 +6,7 @@
 
 import json
 from contextlib import contextmanager, nullcontext
+from copy import deepcopy
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Tuple
 
@@ -110,6 +111,14 @@ def _get_permission_bindings_state(result: Dict) -> Tuple[StepState, str]:
     return StepState.SKIPPED, "not found"
 
 
+def _get_setup_state(result: Dict) -> Tuple[StepState, str]:
+    if result.get("updated"):
+        return StepState.COMPLETE, "updated"
+    if result.get("exists"):
+        return StepState.SKIPPED, "exists"
+    return StepState.COMPLETE, "created"
+
+
 def _get_failure_reason(error: Exception) -> str:
     if isinstance(error, HttpResponseError):
         return getattr(error.error, "code", None) or str(error.status_code)
@@ -147,6 +156,28 @@ def _build_graph_rules_config(topic_prefix_regex: str) -> List[Dict]:
             "value": json.dumps(rules_value),
         },
     ]
+
+
+def _request_graph_matches(properties: Dict, nodes: List[Dict], connections: List[Dict]) -> bool:
+    # ARM can return nodes in a different order or reformat the rules JSON.
+    actual_nodes = deepcopy(properties.get("nodes", []))
+    expected_nodes = deepcopy(nodes)
+    for entries in (actual_nodes, expected_nodes):
+        for node in entries:
+            for config in node.get("graphSettings", {}).get("configuration", []):
+                if config.get("key") == "rules":
+                    try:
+                        config["value"] = json.loads(config.get("value", ""))
+                    except (json.JSONDecodeError, TypeError):
+                        return False
+
+    def ordered(items: List[Dict]) -> List[Dict]:
+        return sorted(items, key=lambda item: json.dumps(item, sort_keys=True))
+
+    return (
+        ordered(actual_nodes) == ordered(expected_nodes)
+        and ordered(properties.get("nodeConnections", [])) == ordered(connections)
+    )
 
 
 def _build_adr_put_payload(adr_namespace: Dict, endpoint_key_to_remove: str) -> Dict:
@@ -451,17 +482,10 @@ class MgmtActions(EventGridProviderBase):
                     mi_resource=mi_resource,
                     **kwargs,
                 )
-                if dataflow_endpoint_result.get("updated"):
-                    display.update_step(cat_aio, "EG dataflow endpoint", StepState.COMPLETE, "updated")
-                elif dataflow_endpoint_result.get("exists"):
-                    display.update_step(cat_aio, "EG dataflow endpoint", StepState.SKIPPED, "exists")
-                else:
-                    display.update_step(cat_aio, "EG dataflow endpoint", StepState.COMPLETE, "created")
+                display.update_step(cat_aio, "EG dataflow endpoint", *_get_setup_state(dataflow_endpoint_result))
 
             # Dataflow graph (uses default registry endpoint provisioned with instance)
             resolved_profile = dataflow_profile or MGMT_ACTIONS_DEFAULT_DATAFLOW_PROFILE
-            resolved_registry_endpoint = registry_endpoint or MGMT_ACTIONS_DEFAULT_REGISTRY_ENDPOINT
-
             with display.step_scope(cat_aio, "Dataflow graph"):
                 dataflow_graph_result = self._setup_dataflow_graph(
                     instance_name=name,
@@ -470,13 +494,11 @@ class MgmtActions(EventGridProviderBase):
                     extended_location=extended_location,
                     eg_dataflow_endpoint_name=dataflow_endpoint_result["name"],
                     dataflow_profile_name=resolved_profile,
-                    registry_endpoint_name=resolved_registry_endpoint,
+                    registry_endpoint_name=registry_endpoint,
+                    warnings=warnings,
                     **kwargs,
                 )
-                if dataflow_graph_result.get("exists"):
-                    display.update_step(cat_aio, "Dataflow graph", StepState.SKIPPED, "exists")
-                else:
-                    display.update_step(cat_aio, "Dataflow graph", StepState.COMPLETE, "created")
+                display.update_step(cat_aio, "Dataflow graph", *_get_setup_state(dataflow_graph_result))
 
             # Response dataflow (edge→cloud: local MQTT → EG)
             with display.step_scope(cat_aio, "Response dataflow"):
@@ -1694,10 +1716,11 @@ class MgmtActions(EventGridProviderBase):
         extended_location: Dict,
         eg_dataflow_endpoint_name: str,
         dataflow_profile_name: str,
-        registry_endpoint_name: str,
+        registry_endpoint_name: Optional[str] = None,
+        warnings: Optional[List[str]] = None,
         **kwargs,
     ) -> Dict:
-        """Create or confirm the management actions dataflow graph on the AIO instance.
+        """Create or update a recognized CLI management actions request graph.
 
         The graph strips the cloud topic prefix, then drops reserved internal topics
         before publishing to local MQTT. The filter must follow the map so it checks
@@ -1705,22 +1728,26 @@ class MgmtActions(EventGridProviderBase):
         """
         graph_name = get_mgmt_actions_resource_name("req", instance_resource_id)
 
-        # Check if dataflow graph already exists
         try:
-            self.iotops_mgmt_client.dataflow_graph.get(
+            existing = self.iotops_mgmt_client.dataflow_graph.get(
                 resource_group_name=resource_group_name,
                 instance_name=instance_name,
                 dataflow_profile_name=dataflow_profile_name,
                 dataflow_graph_name=graph_name,
             )
-            logger.info(
-                "Dataflow graph '%s' already exists on instance '%s'.",
-                graph_name,
-                instance_name,
-            )
-            return {"name": graph_name, "exists": True}
         except ResourceNotFoundError:
-            pass
+            existing = None
+
+        existing_properties = existing.get("properties", {}) if existing is not None else {}
+        existing_registry = next(
+            (
+                node.get("graphSettings", {}).get("registryEndpointRef")
+                for node in existing_properties.get("nodes", [])
+                if node.get("name") == "graph" and node.get("nodeType") == "Graph"
+            ),
+            None,
+        )
+        resolved_registry = registry_endpoint_name or existing_registry or MGMT_ACTIONS_DEFAULT_REGISTRY_ENDPOINT
 
         request_topic_prefix = f"actions/requests/{instance_name}/"
         rules_config = _build_graph_rules_config(
@@ -1744,7 +1771,7 @@ class MgmtActions(EventGridProviderBase):
                         "name": "graph",
                         "nodeType": "Graph",
                         "graphSettings": {
-                            "registryEndpointRef": registry_endpoint_name,
+                            "registryEndpointRef": resolved_registry,
                             "artifact": MGMT_ACTIONS_GRAPH_ARTIFACT,
                             "configuration": rules_config,
                         },
@@ -1753,7 +1780,7 @@ class MgmtActions(EventGridProviderBase):
                         "name": "block-internal-topics",
                         "nodeType": "Graph",
                         "graphSettings": {
-                            "registryEndpointRef": registry_endpoint_name,
+                            "registryEndpointRef": resolved_registry,
                             "artifact": MGMT_ACTIONS_FILTER_GRAPH_ARTIFACT,
                             "configuration": [
                                 {
@@ -1803,6 +1830,43 @@ class MgmtActions(EventGridProviderBase):
             },
         }
 
+        if existing is not None:
+            expected_nodes = deepcopy(resource["properties"]["nodes"])
+            for node in expected_nodes:
+                if node["nodeType"] == "Graph":
+                    node["graphSettings"]["registryEndpointRef"] = existing_registry
+            guarded = _request_graph_matches(
+                existing_properties, expected_nodes, resource["properties"]["nodeConnections"],
+            )
+            legacy = _request_graph_matches(
+                existing_properties,
+                [node for node in expected_nodes if node["name"] != "block-internal-topics"],
+                [
+                    {"from": {"name": "source"}, "to": {"name": "graph"}},
+                    {"from": {"name": "graph"}, "to": {"name": "destination"}},
+                ],
+            )
+            if guarded and resolved_registry == existing_registry:
+                logger.info("Dataflow graph '%s' already has the request topic filter.", graph_name)
+                return {"name": graph_name, "exists": True}
+            if not existing_registry or not (legacy or guarded):
+                warning = (
+                    f"Dataflow graph '{graph_name}' does not match a CLI-managed request graph and was left unchanged. "
+                    "Verify its internal-topic filter manually; enable did not change its nodes or registry endpoint."
+                )
+                if warnings is not None:
+                    warnings.append(warning)
+                else:
+                    logger.warning(warning)
+                return {"name": graph_name, "exists": True}
+
+            # Keep the graph's location and writable settings, including a disabled mode.
+            resource["extendedLocation"] = existing["extendedLocation"]
+            resource["properties"].update({
+                key: value for key, value in existing_properties.items()
+                if key not in {"nodes", "nodeConnections", "provisioningState", "healthState", "status"}
+            })
+
         poller = self.iotops_mgmt_client.dataflow_graph.begin_create_or_update(
             resource_group_name=resource_group_name,
             instance_name=instance_name,
@@ -1811,6 +1875,12 @@ class MgmtActions(EventGridProviderBase):
             resource=resource,
         )
         wait_for_terminal_state(poller, **kwargs)
+        if existing is not None:
+            logger.info(
+                "Updated dataflow graph '%s' on instance '%s' (profile: '%s').",
+                graph_name, instance_name, dataflow_profile_name,
+            )
+            return {"name": graph_name, "exists": True, "updated": True}
         logger.info(
             "Created dataflow graph '%s' on instance '%s' (profile: '%s').",
             graph_name,
