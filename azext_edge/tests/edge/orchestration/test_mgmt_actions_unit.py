@@ -2047,7 +2047,7 @@ class TestSetupDataflowGraph:
         assert len(mocked_responses.calls) == 1
 
     @pytest.mark.parametrize("registry_override", [None, "replacement-registry", "default"])
-    def test_upgrades_legacy_graph_in_place(self, mocked_cmd, mocked_responses: responses, registry_override):
+    def test_upgrades_legacy_graph_in_place(self, mocked_cmd, mocked_responses: responses, registry_override, caplog):
         rg, instance_name = generate_random_string(), generate_random_string()
         instance_rid = _build_eg_resource_id(instance_name, rg)
         graph_name = get_mgmt_actions_resource_name("req", instance_rid)
@@ -2104,8 +2104,20 @@ class TestSetupDataflowGraph:
         ]
 
         mocked_responses.replace(responses.GET, graph_url, json=updated)
+        caplog.clear()
         assert provider._setup_dataflow_graph(**arguments) == {"name": graph_name, "exists": True}
         assert [call.request.method for call in mocked_responses.calls] == ["GET", "PUT", "GET"]
+        assert not caplog.records
+
+        arguments["registry_endpoint_name"] = "repointed-registry"
+        assert provider._setup_dataflow_graph(**arguments) == {
+            "name": graph_name, "exists": True, "updated": True,
+        }
+        assert [call.request.method for call in mocked_responses.calls] == ["GET", "PUT", "GET", "GET", "PUT"]
+        repointed = json.loads(mocked_responses.calls[-1].request.body)["properties"]["nodes"]
+        repointed_graphs = [node for node in repointed if node["nodeType"] == "Graph"]
+        assert len(repointed_graphs) == 2
+        assert {node["graphSettings"]["registryEndpointRef"] for node in repointed_graphs} == {"repointed-registry"}
 
     @pytest.mark.parametrize(
         "customization", ["source", "map", "destination", "artifact", "connections", "extra-node", "invalid-rules"],
