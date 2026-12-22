@@ -20,19 +20,26 @@ ARM_FACTORIES = [
 
 
 @pytest.mark.parametrize("factory_name", ARM_FACTORIES)
+@pytest.mark.parametrize("cloud_name", ["AzureCloud", "AzureUSGovernment", "AzureChinaCloud"])
 @pytest.mark.parametrize("endpoint", [
     None, "https://management.azure.com/", "https://management.usgovcloudapi.net/",
     "https://management.usgovcloudapi.net", "https://management.chinacloudapi.cn",
+    "https://eastus2euap.management.azure.com",
 ])
-def test_arm_factory_defaults_scope_from_endpoint(factory_name, endpoint):
+def test_arm_factory_does_not_infer_audience_from_endpoint(mocker, factory_name, cloud_name, endpoint):
     from azext_edge.edge.util import az_client
+    from ..helpers import build_mock_cmd_for_cloud
 
+    cloud = build_mock_cmd_for_cloud(cloud_name).cli_ctx.cloud
+    mocker.patch(f"{AZ_CLIENT_PATH}.get_active_cloud", return_value=cloud)
     kwargs = {"endpoint": endpoint} if endpoint is not None else {}
     client = getattr(az_client, factory_name)(subscription_id="subscription", **kwargs)
-    resource = endpoint or "https://management.azure.com"
-
-    assert client._config.credential_scopes == [f"{resource.rstrip('/')}/.default"]
-    assert client._config.authentication_policy._scopes == (f"{resource.rstrip('/')}/.default",)
+    scope = (
+        f"{cloud.endpoints.active_directory_resource_id}/.default"
+        if endpoint is not None else "https://management.azure.com/.default"
+    )
+    assert client._config.credential_scopes == [scope]
+    assert client._config.authentication_policy._scopes == (scope,)
 
 
 @pytest.mark.parametrize("factory_name", ARM_FACTORIES)

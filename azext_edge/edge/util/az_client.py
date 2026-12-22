@@ -11,6 +11,8 @@ from time import sleep
 from typing import TYPE_CHECKING, Any, List, NamedTuple, Optional, Tuple, Union
 
 from azure.cli.core.azclierror import AzureResponseError, ValidationError
+from azure.cli.core.auth.util import resource_to_scopes
+from azure.cli.core.cloud import get_active_cloud
 from knack.log import get_logger
 
 from ...constants import USER_AGENT
@@ -59,9 +61,11 @@ if TYPE_CHECKING:
 # TODO @digimaun - simplify client init pattern. Consider multi-profile vs static API client.
 
 def _configure_arm_client_kwargs(kwargs: dict) -> None:
-    """Pair an explicit ARM endpoint with its scope unless the caller supplies one."""
+    """Resolve missing scopes from the active cloud, never from a routing endpoint."""
     if "endpoint" in kwargs and "credential_scopes" not in kwargs:
-        kwargs["credential_scopes"] = [f"{kwargs['endpoint'].rstrip('/')}/.default"]
+        kwargs["credential_scopes"] = resource_to_scopes(
+            get_active_cloud().endpoints.active_directory_resource_id
+        )
 
 
 def get_extloc_mgmt_client(subscription_id: str, **kwargs) -> "CustomLocations":
