@@ -7,6 +7,12 @@ Release History
 unreleased
 ==========
 
+* Deprecate the connector-specific namespace commands. They still work but now print a deprecation warning
+  that points to the generalized replacement, and they will be removed in a future release:
+  ``iot ops ns device endpoint inbound add <type>`` (use ``iot ops ns device endpoint inbound apply``),
+  ``iot ops ns asset <type> create/update`` (use ``iot ops ns asset create/update``), and
+  ``iot ops ns asset <type> dataset|datapoint|event-group|event|stream|mgmt-group|mgmt-action``
+  (use the matching ``iot ops ns asset <subgroup>`` command).
 * ``iot ops identity assign --usage schema``: Federate the ``aio-edge-registry`` service account on AIO 1.6 and later,
   including previews. AIO 1.5 and earlier still use ``adr-schema-registry``. Users who already ran the command
   on AIO 1.6 should run it again; the old ``adr-schema-registry`` credential is left in place, and the command

@@ -335,6 +335,7 @@ def load_iotops_commands(self, _):
     with self.command_group(
         "iot ops ns device endpoint inbound add",
         command_type=namespace_resource_ops,
+        deprecate_info=self.deprecate(redirect="az iot ops ns device endpoint inbound apply"),
     ) as cmd_group:
         cmd_group.command("custom", "add_inbound_custom_device_endpoint")
         cmd_group.command("media", "add_inbound_media_device_endpoint")
@@ -359,6 +360,7 @@ def load_iotops_commands(self, _):
         with self.command_group(
             f"iot ops ns asset {asset_type}",
             command_type=namespace_resource_ops,
+            deprecate_info=self.deprecate(redirect="az iot ops ns asset"),
         ) as cmd_group:
             cmd_group.command("create", f"create_namespace_{asset_type}_asset")
             cmd_group.command("update", f"update_namespace_{asset_type}_asset")
@@ -453,6 +455,7 @@ def load_iotops_commands(self, _):
         with self.command_group(
             f"iot ops ns asset {asset_type} dataset",
             command_type=namespace_resource_ops,
+            deprecate_info=self.deprecate(redirect="az iot ops ns asset dataset"),
         ) as cmd_group:
             cmd_group.command("add", f"add_namespace_{asset_type}_asset_dataset")
             cmd_group.command("export", f"export_namespace_{asset_type}_asset_dataset")
@@ -467,6 +470,7 @@ def load_iotops_commands(self, _):
         with self.command_group(
             f"iot ops ns asset {asset_type} datapoint",
             command_type=namespace_resource_ops,
+            deprecate_info=self.deprecate(redirect="az iot ops ns asset datapoint"),
         ) as cmd_group:
             cmd_group.command("add", f"add_namespace_{asset_type}_asset_dataset_point")
             cmd_group.command("export", f"export_namespace_{asset_type}_asset_dataset_point")
@@ -479,6 +483,7 @@ def load_iotops_commands(self, _):
         with self.command_group(
             f"iot ops ns asset {asset_type} event-group",
             command_type=namespace_resource_ops,
+            deprecate_info=self.deprecate(redirect="az iot ops ns asset event-group"),
         ) as cmd_group:
             cmd_group.command("add", f"add_namespace_{asset_type}_asset_event_group")
             cmd_group.command("export", f"export_namespace_{asset_type}_asset_event_group")
@@ -493,6 +498,7 @@ def load_iotops_commands(self, _):
         with self.command_group(
             f"iot ops ns asset {asset_type} event",
             command_type=namespace_resource_ops,
+            deprecate_info=self.deprecate(redirect="az iot ops ns asset event"),
         ) as cmd_group:
             cmd_group.command("add", f"add_namespace_{asset_type}_asset_event_group_event")
             cmd_group.command("export", f"export_namespace_{asset_type}_asset_event_group_event")
@@ -505,6 +511,7 @@ def load_iotops_commands(self, _):
         with self.command_group(
             f"iot ops ns asset {asset_type} stream",
             command_type=namespace_resource_ops,
+            deprecate_info=self.deprecate(redirect="az iot ops ns asset stream"),
         ) as cmd_group:
             cmd_group.command("add", f"add_namespace_{asset_type}_asset_stream")
             cmd_group.command("export", f"export_namespace_{asset_type}_asset_stream")
@@ -519,6 +526,7 @@ def load_iotops_commands(self, _):
         with self.command_group(
             f"iot ops ns asset {asset_type} mgmt-group",
             command_type=namespace_resource_ops,
+            deprecate_info=self.deprecate(redirect="az iot ops ns asset mgmt-group"),
         ) as cmd_group:
             cmd_group.command("add", f"add_namespace_{asset_type}_asset_management_group")
             cmd_group.command("export", f"export_namespace_{asset_type}_asset_management_group")
@@ -533,6 +541,7 @@ def load_iotops_commands(self, _):
         with self.command_group(
             f"iot ops ns asset {asset_type} mgmt-action",
             command_type=namespace_resource_ops,
+            deprecate_info=self.deprecate(redirect="az iot ops ns asset mgmt-action"),
         ) as cmd_group:
             cmd_group.command("add", f"add_namespace_{asset_type}_asset_management_group_action")
             cmd_group.command("export", f"export_namespace_{asset_type}_asset_management_group_action")
