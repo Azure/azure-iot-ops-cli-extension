@@ -318,9 +318,10 @@ def test_shared_capability_still_requires_compatible_version(records, minimum, m
         )
 
 
-def test_discovery_uses_cluster_subscription_and_only_reads(records, mocker):
+def test_discovery_uses_cluster_subscription_and_only_reads(records, mocker, mocked_cmd):
     # Bypass constructor/authentication: exercise only the read-only discovery method.
     provider = Instances.__new__(Instances)
+    provider.cmd = mocked_cmd
     provider.default_subscription_id = "instance-sub"
     provider._arm_endpoint = "https://management.azure.com/"
     provider.resource_client = Mock()
@@ -335,7 +336,11 @@ def test_discovery_uses_cluster_subscription_and_only_reads(records, mocker):
     provider.resource_client.resources.get_by_id.assert_called_once_with(
         resource_id=CL_ID, api_version=CUSTOM_LOCATIONS_API_VERSION
     )
-    kwargs = {"subscription_id": "cluster-sub", "endpoint": "https://management.azure.com/"}
+    kwargs = {
+        "subscription_id": "cluster-sub",
+        "endpoint": "https://management.azure.com/",
+        "credential_scopes": ["https://management.core.windows.net//.default"],
+    }
     clusters.assert_called_once_with(**kwargs)
     extensions.assert_called_once_with(**kwargs)
     clusters.return_value.connected_cluster.get.assert_called_once_with(

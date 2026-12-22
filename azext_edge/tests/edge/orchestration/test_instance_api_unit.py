@@ -339,7 +339,10 @@ def test_default_negotiation_preserves_cross_subscription_sovereign_target(
 
     assert_compatible_put(mocked_responses, urls, payload)
     assert mocked_azcli_cred_get_token.call_args_list
-    assert all(call.args == (f"{endpoint}/.default",) for call in mocked_azcli_cred_get_token.call_args_list)
+    assert all(
+        call.args == ("https://management.core.usgovcloudapi.net//.default",)
+        for call in mocked_azcli_cred_get_token.call_args_list
+    )
 
 
 @pytest.mark.parametrize("api_version", ["2026-11-01-preview", "2030-01-01"])
@@ -594,6 +597,7 @@ def test_discovery_failures_never_cache_partial_capabilities(instances, mocker, 
     assert instances._child_api_capabilities == {}
     factory.assert_called_once_with(
         subscription_id=OTHER_SUBSCRIPTION, endpoint=f"{BASE_URL}/",
+        credential_scopes=["https://management.core.windows.net//.default"],
         retry_total=0, connection_timeout=5, read_timeout=5,
     )
 
@@ -601,11 +605,13 @@ def test_discovery_failures_never_cache_partial_capabilities(instances, mocker, 
 @pytest.mark.parametrize("cloud_name,endpoint", [
     ("AzureUSGovernment", "https://management.usgovcloudapi.net"),
     ("AzureChinaCloud", "https://management.chinacloudapi.cn"),
+    ("AzureCloud", "https://eastus2euap.management.azure.com"),
 ])
 def test_cross_subscription_discovery_and_child_request_use_active_cloud(
     mocked_cmd, mocked_responses, mocked_azcli_cred_get_token, cloud_name, endpoint,
 ):
     mocked_cmd.cli_ctx.cloud = build_mock_cmd_for_cloud(cloud_name).cli_ctx.cloud
+    mocked_cmd.cli_ctx.cloud.endpoints.resource_manager = endpoint
     mocked_azcli_cred_get_token.reset_mock()
     mocked_responses.add(responses.GET, INSTANCE_URL.replace(BASE_URL, endpoint), json=INSTANCE)
     mocked_responses.add(responses.GET, CAPABILITIES_URL.replace(BASE_URL, endpoint), json=enabled_types())
@@ -621,7 +627,8 @@ def test_cross_subscription_discovery_and_child_request_use_active_cloud(
         INSTANCE_URL.replace(BASE_URL, endpoint), CAPABILITIES_URL.replace(BASE_URL, endpoint), child_url,
     ]
     assert mocked_azcli_cred_get_token.call_args_list
-    assert all(call.args == (f"{endpoint}/.default",) for call in mocked_azcli_cred_get_token.call_args_list)
+    expected_scope = f"{mocked_cmd.cli_ctx.cloud.endpoints.active_directory_resource_id}/.default"
+    assert all(call.args == (expected_scope,) for call in mocked_azcli_cred_get_token.call_args_list)
 
 
 @pytest.mark.parametrize("missing", ["dataflow_endpoint", "dataflow_graph", "dataflow"])
@@ -1013,11 +1020,13 @@ def test_negotiation_preserves_sdk_retry_budget(instances, mocked_responses, ret
 @pytest.mark.parametrize("cloud_name,endpoint", [
     ("AzureUSGovernment", "https://management.usgovcloudapi.net"),
     ("AzureChinaCloud", "https://management.chinacloudapi.cn"),
+    ("AzureCloud", "https://eastus2euap.management.azure.com"),
 ])
 def test_negotiated_put_preserves_cloud_subscription_and_payload(
     mocked_cmd, mocked_responses, mocked_azcli_cred_get_token, cloud_name, endpoint,
 ):
     mocked_cmd.cli_ctx.cloud = build_mock_cmd_for_cloud(cloud_name).cli_ctx.cloud
+    mocked_cmd.cli_ctx.cloud.endpoints.resource_manager = endpoint
     mocked_azcli_cred_get_token.reset_mock()
     capability_url = CAPABILITIES_URL.replace(BASE_URL, endpoint)
     mocked_responses.add(
@@ -1045,4 +1054,5 @@ def test_negotiated_put_preserves_cloud_subscription_and_payload(
         json.loads(call.request.body) == payload for call in mocked_responses.calls if call.request.method == "PUT"
     )
     assert mocked_azcli_cred_get_token.call_args_list
-    assert all(call.args == (f"{endpoint}/.default",) for call in mocked_azcli_cred_get_token.call_args_list)
+    expected_scope = f"{mocked_cmd.cli_ctx.cloud.endpoints.active_directory_resource_id}/.default"
+    assert all(call.args == (expected_scope,) for call in mocked_azcli_cred_get_token.call_args_list)

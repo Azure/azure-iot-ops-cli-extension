@@ -134,7 +134,6 @@ class LiveData(EventGridProviderBase):
         )
         self.permission_manager = PermissionManager(
             **self._get_client_kwargs(),
-            credential_scopes=[CloudConfig(self.cmd).arm_endpoint_scope],
         )
 
     def _resolve_adr_namespace(self, instance: Dict) -> Tuple[Dict, Dict]:
@@ -583,7 +582,6 @@ class LiveData(EventGridProviderBase):
 
         manager = PermissionManager(
             **self._get_client_kwargs(subscription_id=subscription_id),
-            credential_scopes=[CloudConfig(self.cmd).arm_endpoint_scope],
         )
         return self._setup_explicit_role_assignments(
             manager=manager,
@@ -913,7 +911,6 @@ class LiveData(EventGridProviderBase):
     def _get_user_reader_assignments(self, namespace_id: str, subscription_id: str) -> List[Dict]:
         manager = PermissionManager(
             **self._get_client_kwargs(subscription_id=subscription_id),
-            credential_scopes=[CloudConfig(self.cmd).arm_endpoint_scope],
         )
         role_id = ROLE_DEF_FORMAT_STR.format(
             subscription_id=subscription_id, role_id=LIVE_DATA_USER_ROLE_ID,

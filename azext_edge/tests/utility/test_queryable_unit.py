@@ -12,6 +12,7 @@ import pytest
 MODULE_PATH = "azext_edge.edge.util.queryable"
 
 MOCK_ARM_ENDPOINT = "https://custom-arm-endpoint.example.com"
+MOCK_ARM_SCOPE = "https://management.core.windows.net//.default"
 
 
 @pytest.fixture
@@ -41,6 +42,7 @@ def mock_cmd():
     cmd = MagicMock()
     cmd.cli_ctx = MagicMock()
     cmd.cli_ctx.cloud.endpoints.resource_manager = MOCK_ARM_ENDPOINT
+    cmd.cli_ctx.cloud.endpoints.active_directory_resource_id = "https://management.core.windows.net/"
     return cmd
 
 
@@ -128,6 +130,7 @@ class TestQueryableResourceClientLazy:
         queryable_deps["get_resource_client"].assert_called_once_with(
             subscription_id="default-sub-id",
             endpoint=MOCK_ARM_ENDPOINT,
+            credential_scopes=[MOCK_ARM_SCOPE],
         )
 
     def test_resource_client_cached(self, queryable_deps):
@@ -231,7 +234,7 @@ class TestQueryableGetClientKwargs:
     """Tests for _get_client_kwargs helper."""
 
     def test_default_kwargs(self, queryable_deps):
-        """Returns default_subscription_id and ARM endpoint for factory scope resolution."""
+        """Returns the subscription, routing endpoint, and independently resolved scope."""
         from azext_edge.edge.util.queryable import Queryable
 
         q = Queryable(cmd=queryable_deps["cmd"])
@@ -240,6 +243,7 @@ class TestQueryableGetClientKwargs:
         assert result == {
             "subscription_id": "default-sub-id",
             "endpoint": MOCK_ARM_ENDPOINT,
+            "credential_scopes": [MOCK_ARM_SCOPE],
         }
 
     def test_subscription_override(self, queryable_deps):
@@ -252,6 +256,7 @@ class TestQueryableGetClientKwargs:
         assert result == {
             "subscription_id": "override-sub",
             "endpoint": MOCK_ARM_ENDPOINT,
+            "credential_scopes": [MOCK_ARM_SCOPE],
         }
 
     def test_extra_overrides_passed_through(self, queryable_deps):
@@ -264,6 +269,7 @@ class TestQueryableGetClientKwargs:
         assert result == {
             "subscription_id": "default-sub-id",
             "endpoint": MOCK_ARM_ENDPOINT,
+            "credential_scopes": [MOCK_ARM_SCOPE],
             "api_version": "2025-01-01",
         }
 
@@ -277,21 +283,26 @@ class TestQueryableGetClientKwargs:
         assert result == {
             "subscription_id": "other-sub",
             "endpoint": MOCK_ARM_ENDPOINT,
+            "credential_scopes": [MOCK_ARM_SCOPE],
             "api_version": "2025-01-01",
         }
 
     def test_us_government_arm_endpoint(self, queryable_deps):
-        """Fairfax clients receive the active ARM endpoint for factory scope resolution."""
+        """Fairfax clients receive the government endpoint and identity-resource scope."""
         from azext_edge.edge.util.queryable import Queryable
 
         arm_endpoint = "https://management.usgovcloudapi.net/"
         queryable_deps["cmd"].cli_ctx.cloud.endpoints.resource_manager = arm_endpoint
+        queryable_deps["cmd"].cli_ctx.cloud.endpoints.active_directory_resource_id = (
+            "https://management.core.usgovcloudapi.net/"
+        )
 
         q = Queryable(cmd=queryable_deps["cmd"])
 
         assert q._get_client_kwargs() == {
             "subscription_id": "default-sub-id",
             "endpoint": arm_endpoint,
+            "credential_scopes": ["https://management.core.usgovcloudapi.net//.default"],
         }
 
     def test_explicit_endpoint_and_scope_override(self, queryable_deps):
@@ -344,7 +355,7 @@ class TestCloudConfig:
                 "AzureCloud",
                 {
                     "arm_endpoint": "https://management.azure.com/",
-                    "arm_endpoint_scope": "https://management.azure.com/.default",
+                    "arm_endpoint_scope": "https://management.core.windows.net//.default",
                     "graph_endpoint": "https://graph.microsoft.com/",
                     "graph_token_resource": "https://graph.microsoft.com",
                     "storage_suffix": "core.windows.net",
@@ -360,7 +371,7 @@ class TestCloudConfig:
                 "AzureUSGovernment",
                 {
                     "arm_endpoint": "https://management.usgovcloudapi.net/",
-                    "arm_endpoint_scope": "https://management.usgovcloudapi.net/.default",
+                    "arm_endpoint_scope": "https://management.core.usgovcloudapi.net//.default",
                     "graph_endpoint": "https://graph.microsoft.us/",
                     "graph_token_resource": "https://graph.microsoft.us",
                     "storage_suffix": "core.usgovcloudapi.net",
@@ -376,7 +387,7 @@ class TestCloudConfig:
                 "AzureChinaCloud",
                 {
                     "arm_endpoint": "https://management.chinacloudapi.cn",
-                    "arm_endpoint_scope": "https://management.chinacloudapi.cn/.default",
+                    "arm_endpoint_scope": "https://management.core.chinacloudapi.cn//.default",
                     "graph_endpoint": "https://microsoftgraph.chinacloudapi.cn/",
                     "graph_token_resource": "https://microsoftgraph.chinacloudapi.cn",
                     "storage_suffix": "core.chinacloudapi.cn",

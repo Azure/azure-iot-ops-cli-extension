@@ -36,6 +36,7 @@ class TestConnectorMetadataValidatorIntegration:
         cmd.cli_ctx.cloud = Mock()
         cmd.cli_ctx.cloud.endpoints = Mock()
         cmd.cli_ctx.cloud.endpoints.resource_manager = "https://management.azure.com"
+        cmd.cli_ctx.cloud.endpoints.active_directory_resource_id = "https://management.core.windows.net/"
         cmd.cli_ctx.cloud.suffixes = Mock()
         cmd.cli_ctx.cloud.suffixes.acr_login_server_endpoint = ".azurecr.io"
         cmd.cli_ctx.data = {"subscription_id": "eab4c10d-b020-4cb2-8959-d53cf2df388d"}
@@ -87,7 +88,7 @@ class TestConnectorMetadataValidatorIntegration:
         mock_get_client.assert_called_once_with(
             subscription_id=cmd.cli_ctx.data.get("subscription_id"),
             endpoint=cmd.cli_ctx.cloud.endpoints.resource_manager,
-            credential_scopes=["https://management.azure.com/.default"],
+            credential_scopes=["https://management.core.windows.net//.default"],
         )
 
     @patch("azext_edge.edge.providers.adr.validator.get_iotops_mgmt_client")
