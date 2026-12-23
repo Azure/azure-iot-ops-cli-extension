@@ -19,6 +19,7 @@ Setup mirrors `scripts/mgmt-actions/quickstart.sh`.
 """
 
 import json
+import subprocess
 from time import sleep, time
 from typing import Dict, List, Optional
 from uuid import uuid4
@@ -734,7 +735,11 @@ def test_mgmt_actions_lifecycle(request, mgmt_actions_setup, tracked_files, auth
     assert upgraded_graph["properties"]["nodes"] == original_properties["nodes"]
     assert upgraded_graph["properties"]["nodeConnections"] == original_properties["nodeConnections"]
     assert upgraded_graph["systemData"]["createdAt"] == guarded_graph["systemData"]["createdAt"]
-    run(enable_command)
+    repeat_enable = subprocess.run(
+        enable_command, shell=True, check=False, capture_output=True, text=True, encoding="utf-8",
+    )
+    assert repeat_enable.returncode == 0, repeat_enable.stderr
+    assert "does not match a CLI-managed request graph" not in repeat_enable.stderr, repeat_enable.stderr
     repeated_graph = run(graph_command)
     assert repeated_graph["properties"]["nodes"] == upgraded_graph["properties"]["nodes"]
     assert repeated_graph["properties"]["nodeConnections"] == upgraded_graph["properties"]["nodeConnections"]

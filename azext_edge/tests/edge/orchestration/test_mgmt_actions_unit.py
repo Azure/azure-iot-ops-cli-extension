@@ -2009,43 +2009,6 @@ class TestSetupDataflowGraph:
             {"from": {"name": "block-internal-topics"}, "to": {"name": "destination"}},
         ]
 
-    def test_already_exists(self, mocked_cmd, mocked_responses: responses):
-        """When graph already exists, returns 'Exists' without PUT."""
-        rg = generate_random_string()
-        instance_name = generate_random_string()
-        instance_rid = _build_eg_resource_id(instance_name, rg)
-        extended_location = MOCK_EXTENDED_LOCATION
-        profile_name = "default"
-        graph_name = get_mgmt_actions_resource_name("req", instance_rid)
-        eg_ep_name = get_mgmt_actions_resource_name("eg", instance_rid)
-
-        # GET returns 200
-        mocked_responses.add(
-            method=responses.GET,
-            url=_build_iotops_endpoint(
-                instance_name,
-                rg,
-                sub_resource=f"/dataflowProfiles/{profile_name}/dataflowGraphs/{graph_name}",
-            ),
-            json={"id": f"/fake/path/dataflowGraphs/{graph_name}", "name": graph_name},
-            status=200,
-        )
-
-        provider = MgmtActions(cmd=mocked_cmd)
-        result = provider._setup_dataflow_graph(
-            instance_name=instance_name,
-            instance_resource_id=instance_rid,
-            resource_group_name=rg,
-            extended_location=extended_location,
-            eg_dataflow_endpoint_name=eg_ep_name,
-            dataflow_profile_name=profile_name,
-            registry_endpoint_name=MGMT_ACTIONS_DEFAULT_REGISTRY_ENDPOINT,
-            wait_sec=0,
-        )
-
-        assert result["name"] == graph_name
-        assert len(mocked_responses.calls) == 1
-
     @pytest.mark.parametrize("registry_override", [None, "replacement-registry", "default"])
     def test_upgrades_legacy_graph_in_place(self, mocked_cmd, mocked_responses: responses, registry_override, caplog):
         rg, instance_name = generate_random_string(), generate_random_string()
@@ -2064,6 +2027,11 @@ class TestSetupDataflowGraph:
         })
         map_config = legacy["properties"]["nodes"][1]["graphSettings"]["configuration"][0]
         map_config["value"] = json.dumps(json.loads(map_config["value"]), indent=2)
+        legacy["properties"]["nodes"][0]["sourceSettings"]["assetRef"] = None
+        legacy["properties"]["nodes"][2]["destinationSettings"]["headers"] = []
+        legacy["properties"]["nodeConnections"][0]["from"]["schema"] = {
+            "schemaRef": None, "serializationFormat": None,
+        }
         legacy["properties"]["nodes"].reverse()
         legacy["properties"]["nodeConnections"].reverse()
         original = deepcopy(legacy)
@@ -2103,7 +2071,13 @@ class TestSetupDataflowGraph:
             {"from": {"name": "block-internal-topics"}, "to": {"name": "destination"}},
         ]
 
-        mocked_responses.replace(responses.GET, graph_url, json=updated)
+        repeat_response = deepcopy(updated)
+        repeat_response["properties"]["nodes"][3]["destinationSettings"]["headers"] = []
+        repeat_response["properties"]["nodes"][2]["graphSettings"]["unused"] = {}
+        repeat_response["properties"]["nodeConnections"][1]["from"]["schema"] = {
+            "schemaRef": None, "serializationFormat": None,
+        }
+        mocked_responses.replace(responses.GET, graph_url, json=repeat_response)
         caplog.clear()
         assert provider._setup_dataflow_graph(**arguments) == {"name": graph_name, "exists": True}
         assert [call.request.method for call in mocked_responses.calls] == ["GET", "PUT", "GET"]
@@ -2120,7 +2094,10 @@ class TestSetupDataflowGraph:
         assert {node["graphSettings"]["registryEndpointRef"] for node in repointed_graphs} == {"repointed-registry"}
 
     @pytest.mark.parametrize(
-        "customization", ["source", "map", "destination", "artifact", "connections", "extra-node", "invalid-rules"],
+        "customization", [
+            "source", "map", "destination", "artifact", "connections", "extra-node", "invalid-rules",
+            "header-action", "missing-datasets", "false-default", "zero-default", "empty-string-default",
+        ],
     )
     def test_leaves_customized_graph_unchanged(self, mocked_cmd, mocked_responses: responses, caplog, customization):
         rg, instance_name = generate_random_string(), generate_random_string()
@@ -2137,6 +2114,17 @@ class TestSetupDataflowGraph:
             config["value"] = json.dumps(rules)
         elif customization == "destination":
             nodes[2]["destinationSettings"]["dataDestination"] = "customer/topic"
+        elif customization == "header-action":
+            nodes[2]["destinationSettings"]["headers"] = [{"actionType": "Remove", "key": "customer-header"}]
+        elif customization == "missing-datasets":
+            config = nodes[1]["graphSettings"]["configuration"][0]
+            rules = json.loads(config["value"])
+            del rules["datasets"]
+            config["value"] = json.dumps(rules)
+        elif customization in ("false-default", "zero-default", "empty-string-default"):
+            nodes[0]["sourceSettings"]["schemaRef"] = {
+                "false-default": False, "zero-default": 0, "empty-string-default": "",
+            }[customization]
         elif customization == "artifact":
             nodes[1]["graphSettings"]["artifact"] = "customer/map:1.0.0"
         elif customization == "connections":

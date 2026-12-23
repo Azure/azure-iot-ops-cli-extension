@@ -158,10 +158,21 @@ def _build_graph_rules_config(topic_prefix_regex: str) -> List[Dict]:
     ]
 
 
+def _without_empty_graph_defaults(value: Any) -> Any:
+    if isinstance(value, dict):
+        normalized = {key: _without_empty_graph_defaults(item) for key, item in value.items()}
+        return {key: item for key, item in normalized.items() if item not in (None, [], {})}
+    if isinstance(value, list):
+        normalized_items = [_without_empty_graph_defaults(item) for item in value]
+        return [item for item in normalized_items if item not in (None, [], {})]
+    return value
+
+
 def _request_graph_matches(properties: Dict, nodes: List[Dict], connections: List[Dict]) -> bool:
-    # ARM can return nodes in a different order or reformat the rules JSON.
-    actual_nodes = deepcopy(properties.get("nodes", []))
-    expected_nodes = deepcopy(nodes)
+    # ARM adds empty defaults such as headers: []. Strip them before parsing rules,
+    # so empty values inside the rules payload still count as customizations.
+    actual_nodes = _without_empty_graph_defaults(properties.get("nodes", []))
+    expected_nodes = _without_empty_graph_defaults(nodes)
     for entries in (actual_nodes, expected_nodes):
         for node in entries:
             for config in node.get("graphSettings", {}).get("configuration", []):
@@ -176,7 +187,8 @@ def _request_graph_matches(properties: Dict, nodes: List[Dict], connections: Lis
 
     return (
         ordered(actual_nodes) == ordered(expected_nodes)
-        and ordered(properties.get("nodeConnections", [])) == ordered(connections)
+        and ordered(_without_empty_graph_defaults(properties.get("nodeConnections", [])))
+        == ordered(_without_empty_graph_defaults(connections))
     )
 
 
