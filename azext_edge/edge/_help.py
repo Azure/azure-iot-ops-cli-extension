@@ -23,6 +23,8 @@ from .common import GET_VERSIONS_URL
 from .providers.orchestration.common import (
     CLONE_INSTANCE_VERS_MAX,
     CLONE_INSTANCE_VERS_MIN,
+    MGMT_ACTIONS_FILTER_GRAPH_ARTIFACT,
+    MGMT_ACTIONS_GRAPH_ARTIFACT,
     MIN_INSTANCE_VERSION_V2,
 )
 from .providers.support_bundle import (
@@ -2366,7 +2368,7 @@ def load_iotops_help():
 
     helps[
         "iot ops mgmt-actions enable"
-    ] = """
+    ] = f"""
         type: command
         short-summary: Enable management actions for an IoT Operations instance.
         long-summary: |
@@ -2378,8 +2380,18 @@ def load_iotops_help():
             - Device Registry Namespace: managed identity enablement and management endpoint config.
             - IoT Operations Instance: EG dataflow endpoint, dataflow graph, and response dataflow.
 
-            The command is idempotent. Existing dataflows are skipped. On partial failure,
-            re-run the command to reach the desired state.
+            Request graphs strip the cloud topic prefix, then filter out local topics
+            starting with '$' and the roots or subtrees statestore, clients/statestore,
+            adr, akri, and aio/registry. Client service topics remain allowed.
+
+            The registry endpoint must provide {MGMT_ACTIONS_GRAPH_ARTIFACT},
+            {MGMT_ACTIONS_FILTER_GRAPH_ARTIFACT}, and the modules they reference.
+
+            The command is idempotent. Re-running it adds the filter in place to request
+            graphs matching the CLI's earlier three-node configuration. It preserves their
+            registry endpoint unless --registry-endpoint is passed. Customized graphs are
+            left unchanged with a warning and require manual verification of the filter.
+            Existing response dataflows are skipped. On partial failure, re-run the command.
 
             Event Grid authorizes managed identities through Azure RBAC, so no permission
             bindings are created. Re-running enable with the options used originally

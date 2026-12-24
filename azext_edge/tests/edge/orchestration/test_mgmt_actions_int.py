@@ -19,6 +19,7 @@ Setup mirrors `scripts/mgmt-actions/quickstart.sh`.
 """
 
 import json
+import subprocess
 from time import sleep, time
 from typing import Dict, List, Optional
 from uuid import uuid4
@@ -705,8 +706,43 @@ def test_mgmt_actions_lifecycle(request, mgmt_actions_setup, tracked_files, auth
             "principalId"
         ], "user-assigned identity should not be the ADR namespace principal"
 
-    # --- Enable is idempotent ---
+    # Seed the prior CLI graph so enable must add the filter without tearing down the bridge.
+    graph_name = enable_result["instance"]["requestDataflowGraph"]["name"]
+    graph_command = f"az iot ops dataflowgraph show -n {graph_name} {common} --profile default"
+    guarded_graph = run(graph_command)
+    original_properties = guarded_graph["properties"]
+    legacy_config = {
+        "nodes": [node for node in original_properties["nodes"] if node["name"] != "block-internal-topics"],
+        "nodeConnections": [
+            {"from": {"name": "source"}, "to": {"name": "graph"}},
+            {"from": {"name": "graph"}, "to": {"name": "destination"}},
+        ],
+    }
+    assert len(legacy_config["nodes"]) == 3
+    config_path = create_file(
+        f"legacy-request-graph-{uuid4().hex}.json", __file__, tracked_files, json.dumps(legacy_config),
+    )
+    run(
+        f"az iot ops dataflowgraph apply -n {graph_name} {common} "
+        f'--profile default --config-file "{config_path}"'
+    )
+    assert len(run(graph_command)["properties"]["nodes"]) == 3
+
+    # --- Upgrade in place, then verify repeated enable is idempotent ---
     run(enable_command)
+    upgraded_graph = run(graph_command)
+    assert upgraded_graph["extendedLocation"] == guarded_graph["extendedLocation"]
+    assert upgraded_graph["properties"]["nodes"] == original_properties["nodes"]
+    assert upgraded_graph["properties"]["nodeConnections"] == original_properties["nodeConnections"]
+    assert upgraded_graph["systemData"]["createdAt"] == guarded_graph["systemData"]["createdAt"]
+    repeat_enable = subprocess.run(
+        enable_command, shell=True, check=False, capture_output=True, text=True, encoding="utf-8",
+    )
+    assert repeat_enable.returncode == 0, repeat_enable.stderr
+    assert "does not match a CLI-managed request graph" not in repeat_enable.stderr, repeat_enable.stderr
+    repeated_graph = run(graph_command)
+    assert repeated_graph["properties"]["nodes"] == upgraded_graph["properties"]["nodes"]
+    assert repeated_graph["properties"]["nodeConnections"] == upgraded_graph["properties"]["nodeConnections"]
     _assert_sub_resources_exist(run(f"az iot ops mgmt-actions show {common}"))
 
     # --- '$all' bindings from earlier versions can be removed directly or by re-running enable ---
