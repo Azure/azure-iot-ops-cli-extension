@@ -572,6 +572,7 @@ class TestConnectorMetadataValidatorFromAsset(unittest.TestCase):
         cmd.cli_ctx.cloud = Mock()
         cmd.cli_ctx.cloud.endpoints = Mock()
         cmd.cli_ctx.cloud.endpoints.resource_manager = "https://management.azure.com"
+        cmd.cli_ctx.cloud.endpoints.active_directory_resource_id = "https://management.core.windows.net/"
         cmd.cli_ctx.data = {"subscription_id": "test-sub-id"}
         return cmd
 

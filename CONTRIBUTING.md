@@ -6,13 +6,15 @@ We also regularly utilize GitHub Codespaces, and have automated this environment
 
 ## Cloud-aware management clients
 
-Pass the active cloud's ARM endpoint when constructing management clients through
-the factories in `edge/util/az_client.py`. These factories derive the credential
-scope from an explicit `endpoint` when `credential_scopes` is omitted.
-Explicit scopes are preserved when the required token audience differs from the
-endpoint. Without an endpoint override, generated clients retain their public-Azure defaults.
-Constructing generated SDK clients directly with only an endpoint does not derive
-the scope and can still produce an audience mismatch.
+Pass the active cloud's ARM endpoint and identity-resource scope when constructing
+management clients through the factories in `edge/util/az_client.py`.
+Resolve the scope from `endpoints.active_directory_resource_id` using Azure CLI's
+`resource_to_scopes`, preserving the resource's trailing slash. Never derive the
+audience from `endpoints.resource_manager`: custom routing endpoints such as
+Canary need not be registered Entra resources.
+For endpoint-only callers, factories resolve omitted scopes from the active CLI
+cloud's identity resource. Explicit scopes are preserved. Without an endpoint
+override, generated clients retain their public-Azure defaults.
 
 Providers derived from `Queryable` should use `_get_client_kwargs()`, including
 for `PermissionManager` and `register_providers`. Other callers can pass
@@ -35,6 +37,61 @@ verify request hosts and requested credential scopes with mocked transport.
 China endpoint coverage verifies configuration only, not live AIO service availability.
 The permission-preflight helper coverage exercises the helper directly; it is not
 currently called by the deployment workflow.
+
+### Live ARM authentication regression tests
+
+[`test_arm_cloud_int.py`](./azext_edge/tests/edge/orchestration/test_arm_cloud_int.py)
+uses the source checkout's providers and real Azure CLI credentials, not mocked
+tokens or whichever extension wheel happens to be installed. It performs only
+reads and never changes the selected cloud, subscription, endpoint, or resources.
+Run it separately with a login/subscription for each target cloud
+(`AzureCloud` and `AzureUSGovernment`); cases for the other cloud
+are explicitly skipped, not considered validated. Prefer separate
+`AZURE_CONFIG_DIR` directories for each cloud on shared machines.
+
+The suite checks endpoint-only factory authentication, schema-registry show
+(and list/discovery when no registry ID is supplied), and public-cloud preview
+instance API authentication. Set `azext_edge_arm_endpoint` to additionally run the
+same checks through a custom endpoint without changing the saved cloud:
+
+```bash
+pytest azext_edge/tests/edge/orchestration/test_arm_cloud_int.py
+
+azext_edge_arm_endpoint=https://eastus2euap.management.azure.com \
+  pytest azext_edge/tests/edge/orchestration/test_arm_cloud_int.py
+```
+
+For cluster qualification, run once per existing GA/public, GA/Fairfax, and
+preview/public cluster, explicitly setting the expected runtime channel:
+
+```bash
+azext_edge_rg=<resource-group> azext_edge_instance=<instance> \
+azext_edge_runtime_channel=stable \
+  pytest azext_edge/tests/edge/orchestration/test_arm_cloud_int.py
+```
+
+Use `azext_edge_runtime_channel=preview` for the preview cluster. These checks
+read the actual instance using the selected runtime profile's API, discover its
+custom location, connected cluster and extensions, require the expected channel
+and a ready runtime, then read the associated schema registry and resource-group
+permissions. Cross-subscription registry references retain their subscription.
+Optionally set `azext_edge_schema_registry_id` to target the standalone
+schema-registry check at a particular existing registry.
+
+The shared runtime-qualification prerequisite also invokes the installed CLI;
+install the candidate wheel in an isolated `AZURE_EXTENSION_DIR` for cluster
+qualification so that both the prerequisite and source-provider checks use the fix.
+
+Authentication, authorization, missing configured resources, and API errors fail
+the tests; they are not converted to skips. Preview API cases skip Fairfax,
+where the preview runtime is not supported. China is outside this live matrix. These reads do not
+prove create/update/delete or successful role-assignment writes.
+For write-path qualification, install the candidate wheel in an isolated
+`AZURE_EXTENSION_DIR` and run the existing
+[`test_schema_registry_int.py`](./azext_edge/tests/edge/orchestration/resources/test_schema_registry_int.py)
+suite in a disposable resource group. That suite creates storage and registries,
+verifies storage RBAC, and deletes its test resources; do not run it against
+production resources.
 
 ## OCI registry authentication
 

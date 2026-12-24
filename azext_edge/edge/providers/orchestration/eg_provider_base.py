@@ -407,9 +407,7 @@ class EventGridProviderBase(Queryable):
     def _permission_manager(self, eg_ctx: EgNamespaceContext) -> PermissionManager:
         """Return a PermissionManager scoped to the EG namespace's subscription."""
         if eg_ctx.subscription_id.lower() != self.default_subscription_id.lower():
-            cloud = CloudConfig(self.cmd)
             return PermissionManager(
                 **self._get_client_kwargs(subscription_id=eg_ctx.subscription_id),
-                credential_scopes=[cloud.arm_endpoint_scope],
             )
         return self.permission_manager

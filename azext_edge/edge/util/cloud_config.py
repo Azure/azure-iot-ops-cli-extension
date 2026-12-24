@@ -19,6 +19,8 @@ rather than hardcoding public-cloud URLs.
 
 from typing import TYPE_CHECKING
 
+from azure.cli.core.auth.util import resource_to_scopes
+
 if TYPE_CHECKING:
     from azure.cli.core.commands import AzCliCommand
 
@@ -73,11 +75,8 @@ class CloudConfig:
 
     @property
     def arm_endpoint_scope(self) -> str:
-        """ARM resource manager endpoint token scope (e.g. https://management.azure.com/.default).
-
-        Derived from the ARM endpoint itself. Use service-specific scopes for data-plane clients.
-        """
-        return f"{self._cloud.endpoints.resource_manager.rstrip('/')}/.default"
+        """ARM identity-resource scope, independent of the request routing endpoint."""
+        return resource_to_scopes(self._cloud.endpoints.active_directory_resource_id)[0]
 
     @property
     def arm_client_kwargs(self) -> dict:

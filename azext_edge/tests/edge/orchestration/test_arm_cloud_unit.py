@@ -15,6 +15,7 @@ from azext_edge.edge.providers.orchestration.clone import CloneManager, Instance
 from azext_edge.edge.providers.orchestration.connected_cluster import ConnectedCluster
 from azext_edge.edge.providers.orchestration.deletion2 import DeletionManager
 from azext_edge.edge.providers.orchestration.mgmt_actions import EgNamespaceContext, MgmtActions
+from azext_edge.edge.providers.orchestration.live_data import LiveData
 from azext_edge.edge.providers.orchestration.migration import AssetMigrationManager
 from azext_edge.edge.providers.orchestration.permissions import verify_write_permission_against_rg
 from azext_edge.edge.providers.orchestration.resources.instances import Instances
@@ -24,7 +25,9 @@ from azext_edge.edge.providers.orchestration.resources.schema_registries import 
 from azext_edge.edge.providers.orchestration.resources.sync_rules import SyncRules
 from azext_edge.edge.providers.orchestration.rp_namespace import RP_NAMESPACE_OPTIONAL_SET, RP_NAMESPACE_SET
 from azext_edge.edge.providers.orchestration.work import WorkManager
-from azext_edge.edge.util.az_client import DEFAULT_DEVICEREGISTRY_MGMT_API_VERSION
+from azext_edge.edge.util.az_client import (
+    DEFAULT_DEVICEREGISTRY_MGMT_API_VERSION, DeviceRegistryMgmtApiVersion,
+)
 from azext_edge.edge.util.cloud_config import CloudConfig
 from ...generators import get_zeroed_subscription
 from ...helpers import build_mock_cmd_for_cloud
@@ -42,10 +45,13 @@ RESOURCE_ID = (
     ("AzureCloud", "https://management.azure.com"),
     ("AzureUSGovernment", "https://management.usgovcloudapi.net"),
     ("AzureChinaCloud", "https://management.chinacloudapi.cn"),
+    ("AzureCloud", "https://eastus2euap.management.azure.com"),
 ])
 def arm_cloud(request, mocked_cmd, mocked_azcli_cred_get_token, mocked_responses, mocker):
     cloud_name, endpoint = request.param
     mocked_cmd.cli_ctx.cloud = build_mock_cmd_for_cloud(cloud_name).cli_ctx.cloud
+    mocked_cmd.cli_ctx.cloud.endpoints.resource_manager = endpoint
+    expected_scope = f"{mocked_cmd.cli_ctx.cloud.endpoints.active_directory_resource_id}/.default"
     mocker.patch("azext_edge.edge.providers.adr.validator.get_subscription_id", return_value=SUBSCRIPTION)
     mocked_azcli_cred_get_token.reset_mock()
     yield mocked_cmd, endpoint
@@ -53,9 +59,45 @@ def arm_cloud(request, mocked_cmd, mocked_azcli_cred_get_token, mocked_responses
     assert all(call.request.url.startswith(f"{endpoint}/") for call in mocked_responses.calls)
     assert mocked_azcli_cred_get_token.call_args_list
     assert all(
-        call.args == (f"{endpoint}/.default",)
+        call.args == (expected_scope,)
         for call in mocked_azcli_cred_get_token.call_args_list
     )
+
+
+@pytest.mark.parametrize("api_version", [
+    DeviceRegistryMgmtApiVersion.V20260401.value,
+    DeviceRegistryMgmtApiVersion.V20261102_preview.value,
+])
+def test_schema_registry_show_cloud(arm_cloud, mocked_responses, api_version):
+    cmd, endpoint = arm_cloud
+    provider = SchemaRegistries(cmd)
+    if api_version != DEFAULT_DEVICEREGISTRY_MGMT_API_VERSION.value:
+        from azext_edge.edge.util.az_client import get_registry_mgmt_client
+
+        provider.ops = get_registry_mgmt_client(
+            api_version=api_version, **provider._get_client_kwargs(),
+        ).schema_registries
+    registry = get_mock_schema_registery_record("registry", "rg")
+    mocked_responses.add(
+        responses.GET,
+        f"{endpoint}/subscriptions/{SUBSCRIPTION}/resourceGroups/rg"
+        f"/providers/Microsoft.DeviceRegistry/schemaRegistries/registry?api-version={api_version}",
+        json=registry,
+    )
+    assert provider.show("registry", "rg") == registry
+
+
+def test_live_data_preview_clients_cloud(arm_cloud, mocked_responses):
+    cmd, endpoint = arm_cloud
+    provider = LiveData(cmd)
+    mocked_responses.add(
+        responses.GET,
+        f"{endpoint}/subscriptions/{SUBSCRIPTION}/resourceGroups/rg"
+        "/providers/Microsoft.IoTOperations/instances/instance"
+        f"?api-version={provider.runtime_profile.iotops_api_version}",
+        json={"name": "instance"},
+    )
+    assert provider.iotops_mgmt_client.instance.get("rg", "instance")["name"] == "instance"
 
 
 def make_restore(cmd, mocker):
