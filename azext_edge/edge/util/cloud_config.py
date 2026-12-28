@@ -17,9 +17,11 @@ When adding new cloud-dependent functionality, resolve values through ``CloudCon
 rather than hardcoding public-cloud URLs.
 """
 
+import re
 from typing import TYPE_CHECKING
 
 from azure.cli.core.auth.util import resource_to_scopes
+from azure.cli.core.azclierror import ValidationError
 
 if TYPE_CHECKING:
     from azure.cli.core.commands import AzCliCommand
@@ -54,6 +56,23 @@ FABRIC_ONELAKE_SUPPORTED_CLOUDS = frozenset({CLOUD_AZURE_PUBLIC})
 
 # Clouds where Event Grid Namespaces with MQTT (used by management actions) is available.
 EVENTGRID_MQTT_SUPPORTED_CLOUDS = frozenset({CLOUD_AZURE_PUBLIC, CLOUD_AZURE_US_GOVERNMENT})
+
+
+def build_keyvault_url(keyvault_name: str, dns_suffix: str) -> str:
+    """Build a Key Vault endpoint from a single vault name and the active cloud's DNS suffix."""
+    if (
+        not isinstance(keyvault_name, str)
+        or not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{1,22}[A-Za-z0-9]", keyvault_name)
+        or "--" in keyvault_name
+    ):
+        raise ValidationError("Invalid Key Vault name in the secret provider class.")
+    if (
+        not isinstance(dns_suffix, str)
+        or len(keyvault_name) + len(dns_suffix) > 253
+        or not re.fullmatch(r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?){2,}", dns_suffix)
+    ):
+        raise ValidationError("The active cloud does not define a valid Key Vault DNS suffix.")
+    return f"https://{keyvault_name}{dns_suffix}/"
 
 
 class CloudConfig:

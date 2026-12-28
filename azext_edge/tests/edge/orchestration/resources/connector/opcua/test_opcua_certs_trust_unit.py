@@ -909,8 +909,24 @@ def _make_opcua_certs_provider(cloud_name: str):
 )
 def test_build_vault_url_uses_cloud_keyvault_suffix(cloud_name, expected_suffix):
     provider = _make_opcua_certs_provider(cloud_name)
-    keyvault_name = generate_random_string()
+    keyvault_name = "My-Vault01"
 
     vault_url = provider._build_vault_url(keyvault_name)
 
     assert vault_url == f"https://{keyvault_name}{expected_suffix}/"
+
+
+@pytest.mark.parametrize("keyvault_name, suffix", [
+    ("my.vault", ".vault.azure.net"),
+    ("my--vault", ".vault.azure.net"),
+    ("myvault", ".vault..net"),
+])
+def test_invalid_vault_stops_before_listing_secrets(keyvault_name, suffix):
+    provider = _make_opcua_certs_provider("AzureCloud")
+    provider._keyvault_dns_suffix = suffix
+    provider.keyvault_client = Mock()
+
+    with pytest.raises(ValidationError, match="Key Vault"):
+        provider._get_secret_names(keyvault_name)
+
+    provider.keyvault_client.get_secrets.assert_not_called()
