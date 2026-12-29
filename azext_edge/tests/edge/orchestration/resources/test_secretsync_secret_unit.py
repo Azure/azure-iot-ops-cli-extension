@@ -10,7 +10,7 @@ from typing import List, Optional
 
 import pytest
 import responses
-from azure.cli.core.azclierror import InvalidArgumentValueError
+from azure.cli.core.azclierror import InvalidArgumentValueError, ValidationError
 
 from azext_edge.edge.commands_secretsync import (
     secretsync_secret_list,
@@ -41,6 +41,7 @@ def _setup_instance_and_spc(
     keyvault_name: str = "mykeyvault",
     spc_objects: Optional[str] = None,
     mock_vault_url: bool = True,
+    vault_uri: Optional[str] = None,
 ):
     """Helper to set up instance + SPC fetch mocks for set/unset tests."""
     # Instance endpoint
@@ -93,7 +94,7 @@ def _setup_instance_and_spc(
             method=responses.POST,
             url=ARG_ENDPOINT,
             json={"data": [{
-                "vaultUri": f"https://{keyvault_name}.vault.azure.net/",
+                "vaultUri": vault_uri if vault_uri is not None else f"https://{keyvault_name}.vault.azure.net/",
                 "subscriptionId": "00000000-0000-0000-0000-000000000000",
             }]},
             status=200,
@@ -137,6 +138,7 @@ def test_secretsync_secret_set(
         resource_group_name=resource_group_name,
         spc_name=spc_name,
         keyvault_name=keyvault_name,
+        vault_uri="https://MyKeyVault.vault.azure.net",
     )
 
     # Mock KV secret verification for each secret name
@@ -374,6 +376,26 @@ def test_secretsync_secret_set_invalid_format(
             secret_map=[bad_secret_name],
             wait_sec=0,
         )
+
+
+@pytest.mark.parametrize("keyvault_name, vault_uri", [
+    ("invalid name", None),
+    ("mykeyvault", ""),
+    ("mykeyvault", "http://mykeyvault.vault.azure.net/"),
+    ("mykeyvault", "https://another.vault.azure.net/"),
+    ("mykeyvault", "https://mykeyvault.vault.usgovcloudapi.net/"),
+    ("mykeyvault", "https://mykeyvault.vault.azure.net/extra"),
+])
+def test_secretsync_secret_set_rejects_invalid_vault(mocked_cmd, mocked_responses, keyvault_name, vault_uri):
+    _setup_instance_and_spc(
+        mocked_responses, "instance", "rg", "spc", keyvault_name=keyvault_name,
+        mock_vault_url=vault_uri is not None, vault_uri=vault_uri,
+    )
+
+    with pytest.raises(ValidationError, match="Key Vault"):
+        secretsync_secret_set(mocked_cmd, "instance", "rg", "sync", ["mysecret=cert"])
+
+    assert all(call.request.url.startswith(BASE_URL + "/") for call in mocked_responses.calls)
 
 
 def test_secretsync_secret_set_keyvault_not_found(

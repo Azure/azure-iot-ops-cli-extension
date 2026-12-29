@@ -56,7 +56,7 @@ from ....util.common import (
 )
 from ....util.queryable import Queryable
 from ....util.id_tools import parse_resource_id as parse_resource_id_dict
-from ....util.cloud_config import CloudConfig
+from ....util.cloud_config import CloudConfig, build_keyvault_url
 from ....util.resource_graph import ResourceGraph
 from ..common import (
     AZURE_DEVICE_REGISTRY_ADMINISTRATOR_ROLE_ID,
@@ -1194,7 +1194,7 @@ class Instances(Queryable):
             spc = self.get_default_spc(instance_name=name, resource_group_name=resource_group_name)
             spc_name = spc["name"]
             spc_properties = spc.get("properties", {})
-            keyvault_name = spc_properties["keyvaultName"]
+            keyvault_name = spc_properties.get("keyvaultName")
 
             # Parse secret_map into akv_name=target_key pairs
             secret_mappings = []
@@ -1210,9 +1210,9 @@ class Instances(Queryable):
                     )
                 secret_mappings.append({"akv_name": akv_name, "target_key": target_key})
 
-            # Step 2: Resolve vault URL via Resource Graph (authoritative source, cloud-agnostic)
-            # Use ResourceGraph without subscription filter to search across all accessible subscriptions,
-            # since the Key Vault may reside in a different subscription than the IoT Operations instance.
+            # Step 2: Discover the vault's subscription, but never let the query result choose the endpoint.
+            cloud_config = CloudConfig(self.cmd)
+            vault_url = build_keyvault_url(keyvault_name, cloud_config.keyvault_dns_suffix)
             graph = ResourceGraph(cmd=self.cmd)
             kv_query_result = graph.query_resources(
                 query=(
@@ -1227,12 +1227,18 @@ class Instances(Queryable):
                     "Ensure it exists and is accessible."
                 )
             kv_result = kv_data[0]
-            vault_url = kv_result["vaultUri"]
+            reported_uri = kv_result.get("vaultUri") if isinstance(kv_result, dict) else None
+            if (
+                not isinstance(reported_uri, str)
+                or not reported_uri.isascii()
+                or reported_uri.lower().removesuffix("/") != vault_url.lower().removesuffix("/")
+            ):
+                raise ValidationError(f"Resource Graph returned an unexpected URL for Key Vault '{keyvault_name}'.")
             kv_subscription_id = kv_result["subscriptionId"]
 
             keyvault_client = get_keyvault_client(
                 subscription_id=kv_subscription_id,
-                keyvault_scope=CloudConfig(self.cmd).keyvault_scope,
+                keyvault_scope=cloud_config.keyvault_scope,
             )
             for mapping in secret_mappings:
                 try:

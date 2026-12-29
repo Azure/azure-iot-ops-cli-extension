@@ -22,7 +22,7 @@ from ...instances import SECRET_SYNC_RESOURCE_TYPE, Instances
 from .....orchestration.upgrade2 import calculate_config_delta
 from ......util.file_operations import read_file_content, validate_file_extension
 from ......util.queryable import Queryable
-from ......util.cloud_config import CloudConfig
+from ......util.cloud_config import CloudConfig, build_keyvault_url
 from ......util.az_client import (
     get_keyvault_client,
     get_ssc_mgmt_client,
@@ -74,8 +74,7 @@ class OpcUACerts(Queryable):
         self.opcua_mode = instance.get("properties", {}).get("features", {}).get("opcua", {}).get("mode")
 
     def _build_vault_url(self, keyvault_name: str) -> str:
-        """Build the Key Vault data-plane base URL for the active cloud."""
-        return f"https://{keyvault_name}{self._keyvault_dns_suffix}/"
+        return build_keyvault_url(keyvault_name, self._keyvault_dns_suffix)
 
     def _assert_opcua_enabled(self) -> None:
         """Raise ValidationError if OPC UA is explicitly disabled on the instance."""
@@ -429,6 +428,7 @@ class OpcUACerts(Queryable):
         unreferenced_secrets = self._unreferenced_secret_sources(
             secret_to_remove, secretsync_name, target_spc["name"],
         )
+        vault_url = self._build_vault_url(spc_keyvault_name) if include_secrets and unreferenced_secrets else None
 
         # remove secret reference from secret sync
         modified_secret_sync = self._remove_secrets_from_secret_sync(
@@ -444,7 +444,7 @@ class OpcUACerts(Queryable):
                 secrets=unreferenced_secrets, spc=target_spc, resource_group=self.resource_group_name,
             )
 
-        if include_secrets and unreferenced_secrets:
+        if vault_url:
             # verify the behaviour of non existed secret
             secret_names = self._get_secret_names(spc_keyvault_name)
 
@@ -455,7 +455,7 @@ class OpcUACerts(Queryable):
                     with console.status(f"Deleting and purging secret {name} from keyvault {spc_keyvault_name}..."):
                         self._begin_delete_secret(spc_keyvault_name, name)
                         self.keyvault_client.purge_deleted_secret(
-                            vault_base_url=self._build_vault_url(spc_keyvault_name),
+                            vault_base_url=vault_url,
                             secret_name=name,
                         )
                 else:
