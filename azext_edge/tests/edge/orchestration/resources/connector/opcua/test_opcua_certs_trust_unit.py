@@ -20,6 +20,7 @@ from azext_edge.edge.providers.orchestration.common import EXTENSION_TYPE_OPS
 from azext_edge.edge.providers.orchestration.resources.connector.opcua.certs import (
     OPCUA_SPC_NAME,
     OPCUA_TRUST_LIST_SECRET_SYNC_NAME,
+    OpcUACerts,
 )
 from azext_edge.tests.edge.orchestration.resources.connector.opcua.conftest import (
     assemble_resource_map_mock,
@@ -669,6 +670,33 @@ def test_trust_remove(
     assert result == expected_secret_sync
 
 
+def test_trust_remove_with_invalid_vault(mocked_cmd, mocked_instance, mocked_responses):
+    sync = get_mock_secretsync_record("custom-trust", "rg", [{"sourcePath": "cert-der", "targetKey": "cert.der"}])
+    spc = get_mock_spc_record(OPCUA_SPC_NAME, "rg", generate_ssc_object_string(["cert-der"]))
+    spc["properties"]["keyvaultName"] = "invalid name"
+    mocked_instance.get_default_spc.return_value = spc
+    setting = "connectors.values.securityPki.trustedCerts"
+    extension = {"name": "aio-ext", "properties": {"configurationSettings": {setting: sync["name"]}}}
+    assemble_resource_map_mock(mocked_instance.get_resource_map, {EXTENSION_TYPE_OPS: extension}, [spc, sync], ssc=sync)
+    update = mocked_instance.get_resource_map().connected_cluster.update_aio_extension
+    mocked_responses.add(responses.GET, get_secretsync_endpoint("", "rg"), json={"value": [sync]})
+    provider = OpcUACerts(mocked_cmd, "rg", "instance")
+    provider.keyvault_client = Mock()
+
+    with pytest.raises(ValidationError, match="Invalid Key Vault name"):
+        provider.remove(sync["name"], ["cert.der"], confirm_yes=True, include_secrets=True, certificate_type="trust")
+    assert all(call.request.method == "GET" for call in mocked_responses.calls)
+    update.assert_not_called()
+
+    mocked_responses.add(responses.DELETE, get_secretsync_endpoint(sync["name"], "rg"), status=204)
+    mocked_responses.add(responses.PUT, get_spc_endpoint(spc["name"], "rg"), json={})
+    provider.remove(sync["name"], ["cert.der"], confirm_yes=True, include_secrets=False, certificate_type="trust")
+    update.assert_called_once_with(
+        extension_name="aio-ext", properties={"configurationSettings": {setting: OPCUA_TRUST_LIST_SECRET_SYNC_NAME}},
+    )
+    assert not provider.keyvault_client.mock_calls
+
+
 @pytest.mark.parametrize(
     "expected_resources_map, trust_list_spc, trust_list_secretsync,"
     "certificate_names, include_secrets, expected_error_type, expected_error_text",
@@ -890,7 +918,6 @@ def test_trust_add_accepts_expiration_parameter(mocker):
 def _make_opcua_certs_provider(cloud_name: str):
     # Bypass the heavy __init__ (which builds mgmt/keyvault clients); we only need the
     # cloud-derived keyvault suffix to exercise _build_vault_url's cloud-aware construction.
-    from azext_edge.edge.providers.orchestration.resources.connector.opcua.certs import OpcUACerts
     from azext_edge.edge.util.cloud_config import CloudConfig
     from azext_edge.tests.helpers import build_mock_cmd_for_cloud
 
